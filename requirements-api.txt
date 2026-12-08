@@ -1,0 +1,9 @@
+# API + worker (Phase 1 stays in requirements.txt)
+-r requirements.txt
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+cryptography>=43.0.0
+# tests
+pytest>=8.0.0
+httpx>=0.27.0
+mongomock>=4.2.0

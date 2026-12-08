@@ -1,24 +1,13 @@
-# Python
+.env
 .venv/
 __pycache__/
-*.egg-info/
+data/*
+!data/.gitkeep
+data/sessions/
+
+# local only: never on GitHub
 .pytest_cache/
-.ruff_cache/
-
-# Secrets and local configuration (never commit these)
-.env
-.env.*
-!.env.example
-
-# Runtime data: screenshots, browser files, exports
-data/
-
-# Editor and OS
-.vscode/*
-!.vscode/settings.json
-Thumbs.db
-.DS_Store
-
-# Node (frontend)
-node_modules/
-dist/
+*.mp4
+*.webm
+Claude outputs/
+{core,explorer,generation,storage,scripts,data}/

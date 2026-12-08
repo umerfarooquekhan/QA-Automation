@@ -1,0 +1,132 @@
+@import "@fontsource-variable/inter/index.css";
+@import "@fontsource/instrument-serif/latin-400.css";
+@import "tailwindcss";
+
+/* Design tokens (approved design). Use these names, never raw hex values in components. */
+@theme {
+  --font-sans: "Inter Variable", Inter, system-ui, sans-serif;
+  --font-serif: "Instrument Serif", Georgia, serif;
+  --font-mono: ui-monospace, Menlo, Consolas, monospace;
+  --font-display: "Space Grotesk", "Inter Variable", Inter, system-ui, sans-serif;   /* the landing page's headings */
+
+  /* sign-in pages */
+  --animate-rise: rise 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  --animate-row-in: row-in 9s ease infinite both;
+  --animate-tick: tick 9s ease infinite both;
+  --animate-fill: fill 9s ease-in-out infinite both;
+  --animate-pulse-dot: pulse-dot 1.6s ease-in-out infinite;
+  --animate-shake: shake 0.4s ease both;
+
+  /* workspace */
+  --color-page: #f7f7f5;
+  --color-surface: #ffffff;
+  --color-surface-muted: #fafaf8;
+  --color-line: #e7e5e0;
+  --color-line-strong: #d6d3cc;
+  --color-ink: #111110;
+  --color-muted: #54524b;
+  --color-faint: #6b6960;
+  --color-track: #efeeea;
+
+  /* sidebar */
+  --color-side: #0b0b0a;
+  --color-side-active: #1f1f1d;
+  --color-side-card: #141413;
+  --color-side-line: #2a2a28;
+  --color-side-text: #c9c7c0;
+  --color-side-soft: #b9b7b0;
+  --color-side-muted: #a5a39c;
+  --color-side-badge-line: #3a3a37;
+  --color-side-ok-bg: #123524;
+  --color-side-ok-fg: #7ce3a8;
+  --color-avatar-bg: #2b2a3a;
+  --color-avatar-fg: #e4deff;
+
+  /* status pills */
+  --color-ok-bg: #ddf5e7;
+  --color-ok-fg: #0b5d36;
+  --color-warn-bg: #fdefc3;
+  --color-warn-fg: #6b3e06;
+  --color-danger-bg: #fde2e0;
+  --color-danger-fg: #8f1d14;
+  --color-danger-line: #f3b5af;
+  --color-info-bg: #e6ecff;
+  --color-info-fg: #243c9c;
+  --color-neutral-bg: #efeeea;
+  --color-neutral-fg: #3a3934;
+
+  /* warning banner */
+  --color-banner-bg: #fffaeb;
+  --color-banner-line: #fedf89;
+  --color-banner-fg: #5c2a0b;
+  --color-banner-icon: #b54708;
+
+  /* source bars */
+  --color-bar-dom: #111110;
+  --color-bar-convention: #0e7c66;
+  --color-bar-assumed: #b54708;
+
+  --radius-control: 10px;
+  --radius-card: 16px;
+  --breakpoint-lg: 1024px;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    margin: 0;
+    background: var(--color-page);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  /* visible focus everywhere (keyboard users); the sidebar overrides the colour */
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+  .on-dark :focus-visible {
+    outline-color: #ffffff;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* sign-in pages: the example run on the left plays in a 9 s loop */
+@keyframes rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes row-in {
+  0%, 6% { opacity: 0.4; }
+  12%, 88% { opacity: 1; }
+  96%, 100% { opacity: 0.4; }
+}
+@keyframes tick {
+  0%, 8% { opacity: 0; transform: scale(0.4); }
+  12%, 88% { opacity: 1; transform: none; }
+  96%, 100% { opacity: 0; }
+}
+@keyframes fill {
+  0% { width: 4%; }
+  80%, 92% { width: 100%; }
+  100% { width: 4%; }
+}
+@keyframes pulse-dot {
+  0%, 100% { box-shadow: 0 0 0 0 rgb(124 227 168 / 0.55); }
+  50% { box-shadow: 0 0 0 6px rgb(124 227 168 / 0); }
+}
+@keyframes shake {
+  0%, 100% { transform: none; }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
+}

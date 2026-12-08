@@ -1,0 +1,5 @@
+openai>=1.50.0
+python-dotenv>=1.0.0
+playwright>=1.49.0
+pymongo>=4.9.0
+pydantic>=2.7.0
