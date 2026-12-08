@@ -38,6 +38,7 @@ export function runStatusView(status: string, reason?: string | null): StatusVie
   }
   if (reason && REASONS[reason]) return REASONS[reason];
   if (reason?.startsWith("error")) return { label: "Error", tone: "danger", icon: CircleX };
+  if (reason?.startsWith("incomplete")) return { label: "Not all tests ran", tone: "warn", icon: TriangleAlert };
   if (status === "completed") return REASONS.finished;
   return { label: status ? status[0].toUpperCase() + status.slice(1) : "Unknown", tone: "neutral", icon: Ban };
 }

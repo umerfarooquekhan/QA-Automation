@@ -230,9 +230,13 @@ class Worker:
                 live_prefix=f"exec-{eid}",
             )
             ExecStore(self.store.db, ws).ensure_indexes()
-            run_cases(cases, ctx, execution_id=eid, workers=int((ex.get("options") or {}).get("workers", 1)))
+            results = run_cases(cases, ctx, execution_id=eid, workers=int((ex.get("options") or {}).get("workers", 1)))
             if should_stop():
                 reason = "stopped_by_user"
+            elif len(results) < len(cases):
+                # never call a plan finished when some of its tests did not run
+                reason = f"incomplete: {len(cases) - len(results)} of {len(cases)} tests did not run"
+                events.emit("log", message=f"{len(cases) - len(results)} tests did not run: run them again from the test plan")
         except SecretKeyMissing as exc:
             reason = "secret_unavailable"
             events.emit("log", message=f"Could not read the saved password: {exc}")

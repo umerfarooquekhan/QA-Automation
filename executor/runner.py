@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -214,6 +215,19 @@ def _folder(ctx: ExecContext, execution_id: str, case: ExecCase, suffix: str = "
 def _base(case: ExecCase, mode: str) -> CaseResult:
     return CaseResult(case_uid=case.uid, case_id=case.id, title=case.title, expected=case.expected,
                       status="error", mode=mode)
+
+
+def _crashed(case: ExecCase, exc: BaseException) -> CaseResult:
+    """A test that hit an unexpected error still gets a result: the plan never loses a test silently."""
+    r = _base(case, "ai")
+    r.reason = f"The test stopped on an unexpected error: {type(exc).__name__}: {str(exc)[:200]}"
+    r.cause, r.fix = "unclear", "Run it again; if it repeats, the activity log has the details."
+    return r
+
+
+def _where(exc: BaseException) -> str:
+    frames = [f for f in traceback.extract_tb(exc.__traceback__) if "site-packages" not in f.filename]
+    return f" ({Path(frames[-1].filename).name}:{frames[-1].lineno})" if frames else ""
 
 
 def _not_run_cause(reason: str) -> tuple[str, str]:
@@ -454,9 +468,11 @@ def run_cases(cases: list[ExecCase], ctx: ExecContext, *, execution_id: str = "l
     results: dict[int, CaseResult] = {}
 
     def worker(slot: int) -> None:
+        # One bad test (or a browser that crashes, e.g. out of memory) must never end the worker: before, the thread
+        # died silently and every test still in the queue was never run while the execution showed "finished".
         _slot.value = slot
         pw = sync_playwright().start()
-        browser = pw.chromium.launch(headless=ctx.headless, args=LAUNCH_ARGS)
+        browser = None
         try:
             while True:
                 with lock:
@@ -465,7 +481,16 @@ def run_cases(cases: list[ExecCase], ctx: ExecContext, *, execution_id: str = "l
                     i, case = queue.pop(0)
                     ctx.on_event({"type": "case_started", "index": i, "total": len(cases), "case_id": case.id,
                                   "title": case.title, "slot": slot})
-                r = run_case(case, ctx, execution_id=execution_id, browser=browser)
+                try:
+                    if browser is None or not browser.is_connected():
+                        if browser is not None:
+                            ctx.on_event({"type": "log", "message": f"Browser {slot + 1} stopped working: starting a new one"})
+                        browser = pw.chromium.launch(headless=ctx.headless, args=LAUNCH_ARGS)
+                    r = run_case(case, ctx, execution_id=execution_id, browser=browser)
+                except Exception as exc:
+                    ctx.on_event({"type": "log", "message": f"{case.id}: unexpected error {type(exc).__name__}: "
+                                                            f"{str(exc)[:200]}{_where(exc)}"})
+                    r = _crashed(case, exc)
                 with lock:
                     results[i] = r
                     if ctx.store:
@@ -475,7 +500,10 @@ def run_cases(cases: list[ExecCase], ctx: ExecContext, *, execution_id: str = "l
                                   "timings": r.timings, "llm_calls": r.llm_calls, "slot": slot})
         finally:
             try:
-                browser.close()
+                if browser is not None:
+                    browser.close()
+            except Exception:
+                pass
             finally:
                 pw.stop()
 
