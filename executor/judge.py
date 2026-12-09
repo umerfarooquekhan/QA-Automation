@@ -29,6 +29,8 @@ class Verdict:
     reason: str = ""
     assertions: list[Assertion] = field(default_factory=list)
     dropped: list[str] = field(default_factory=list)
+    cause: str = "unclear"            # app | test | unclear: where the problem is when the verdict is not "pass"
+    fix: str = ""
 
 
 def _bind(raw: dict, final: PageState) -> tuple[Optional[Assertion], Optional[str]]:
@@ -71,6 +73,9 @@ def judge(llm: Any, case: ExecCase, steps: list[RecordedStep], before: PageState
     v = str(reply.get("verdict", "unclear")).strip().lower()
     out = Verdict(verdict=v if v in ("pass", "fail", "unclear") else "unclear",
                   actual=str(reply.get("actual", ""))[:400], reason=str(reply.get("reason", ""))[:400])
+    cause = str(reply.get("cause", "")).strip().lower()
+    out.cause = cause if cause in ("app", "test") else "unclear"
+    out.fix = str(reply.get("fix", "") or "")[:300]
     for raw in (reply.get("checks") or [])[:6]:
         if not isinstance(raw, dict):
             continue

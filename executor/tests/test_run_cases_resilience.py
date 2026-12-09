@@ -97,3 +97,41 @@ def test_database_hiccups_and_a_dying_worker_do_not_lose_tests(monkeypatch, work
     assert sorted(r.case_id for r in results) == sorted(c.id for c in cases)
     assert all(r.status == "passed" for r in results)            # TC_007 ran again after its worker died
     assert sorted(store.saved) == sorted(c.id for c in cases)    # every result reached the database
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_a_test_that_always_stops_its_worker_does_not_block_the_plan(monkeypatch, workers):
+    def fake_run_case(case, ctx, *, execution_id, browser):
+        if case.id == "TC_001":
+            raise WorkerKilled("this test always takes its worker down")
+        return CaseResult(case_uid=case.uid, case_id=case.id, title=case.title, expected=case.expected,
+                          status="passed", mode="replay")
+
+    monkeypatch.setattr(runner, "run_case", fake_run_case)
+    monkeypatch.setattr(runner, "warm_up_login", lambda cases, ctx: None)
+    store = FlakyStore()
+    monkeypatch.setattr(store, "save_result", lambda eid, r: store.saved.append(r.case_id))
+    cases = [_case(i) for i in range(1, 21)]
+    ctx = ExecContext(values=Values("http://x.test", None, None), llm=None, store=store, headless=True)
+    results = run_cases(cases, ctx, execution_id="t", workers=workers)
+    by_id = {r.case_id: r for r in results}
+    assert sorted(by_id) == sorted(c.id for c in cases)
+    assert by_id["TC_001"].status == "error"
+    assert all(r.status == "passed" for cid, r in by_id.items() if cid != "TC_001")
+    assert sorted(store.saved) == sorted(c.id for c in cases)
+
+
+def test_error_result_never_fails_to_build(monkeypatch):
+    """Even with a result model that lacks the optional fields, a crashed test still gets its result."""
+    class Strict:
+        def __init__(self):
+            object.__setattr__(self, "reason", "")
+
+        def __setattr__(self, k, v):
+            if k in ("cause", "fix"):
+                raise ValueError(f'"CaseResult" object has no field "{k}"')
+            object.__setattr__(self, k, v)
+
+    monkeypatch.setattr(runner, "_base", lambda case, mode: Strict())
+    r = runner._crashed(_case(1), RuntimeError("boom"))
+    assert "boom" in r.reason

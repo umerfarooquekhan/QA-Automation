@@ -119,6 +119,8 @@ class CaseResult(BaseModel):
     mode: Mode
     reason: str = ""                  # why this status, in plain words
     actual: str = ""                  # what the app actually did (from evidence)
+    cause: Optional[Literal["app", "test", "setup", "unclear"]] = None   # where to fix a result that did not pass
+    fix: str = ""                     # one plain sentence: what to change so the test passes
     steps: list[StepLog] = Field(default_factory=list)
     assertions: list[AssertionResult] = Field(default_factory=list)
     evidence: dict[str, Optional[str]] = Field(default_factory=dict)   # trace, video, final_screenshot

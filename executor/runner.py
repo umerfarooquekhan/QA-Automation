@@ -218,10 +218,15 @@ def _base(case: ExecCase, mode: str) -> CaseResult:
 
 
 def _crashed(case: ExecCase, exc: BaseException) -> CaseResult:
-    """A test that hit an unexpected error still gets a result: the plan never loses a test silently."""
+    """A test that hit an unexpected error still gets a result: the plan never loses a test silently.
+    Building this result must never fail itself, so the optional details are added one by one."""
     r = _base(case, "ai")
     r.reason = f"The test stopped on an unexpected error: {type(exc).__name__}: {str(exc)[:200]}"
-    r.cause, r.fix = "unclear", "Run it again; if it repeats, the activity log has the details."
+    for field, value in (("cause", "unclear"), ("fix", "Run it again; if it repeats, the activity log has the details.")):
+        try:
+            setattr(r, field, value)
+        except Exception:   # noqa: BLE001 - an older result model without this field
+            pass
     return r
 
 
@@ -464,6 +469,7 @@ def run_cases(cases: list[ExecCase], ctx: ExecContext, *, execution_id: str = "l
     queue = list(enumerate(cases, 1))
     results: dict[int, CaseResult] = {}
     inflight: dict[int, tuple[int, ExecCase]] = {}       # slot -> the test it is running now
+    requeued: set[int] = set()                            # tests already given a second chance after a worker stopped
     last_error: list[str] = []
 
     def note(msg: str) -> None:
@@ -532,7 +538,19 @@ def run_cases(cases: list[ExecCase], ctx: ExecContext, *, execution_id: str = "l
             note(f"Browser worker {slot + 1} stopped: {last_error[-1]}")
             with lock:
                 if slot in inflight:
-                    queue.insert(0, inflight.pop(slot))
+                    i, case = inflight.pop(slot)
+                    if i in requeued:
+                        # the same test stopped a worker twice: record it as an error, never let it block the plan
+                        r = _crashed(case, exc)
+                        results[i] = r
+                    else:
+                        requeued.add(i)
+                        queue.append((i, case))             # try it again after the others, not before them
+                        r = None
+                else:
+                    r = None
+            if r is not None and ctx.store:
+                tries(lambda: ctx.store.save_result(execution_id, r), f"save the result of {case.id}")
             if isinstance(exc, (KeyboardInterrupt, SystemExit)) and threading.current_thread() is threading.main_thread():
                 raise                                     # Ctrl+C / shutdown of the worker process: really stop
         finally:

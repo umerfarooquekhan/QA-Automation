@@ -141,6 +141,11 @@ class _Crawl:
         """Pages with live widgets (chat, activity feeds, ads) can keep the browser from ever reporting the page
         ready. A page whose content is already there is used as it is; an empty one is tried once more."""
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+        if bs.page.url == url and self._shows_content(bs):
+            # already open (the page login landed on): addresses with a one-time token (?token_main=..., CSRF
+            # links) are refused when opened a second time, so the page is used as it is
+            bs.settle()
+            return
         try:
             bs.goto(url)
             return
@@ -156,6 +161,15 @@ class _Crawl:
             return
         self.info("The page did not load in time; trying once more")
         bs.goto(url, timeout_ms=45000)
+
+    @staticmethod
+    def _shows_content(bs: BrowserSession) -> bool:
+        try:
+            # anything shown: a frame-based app's top page can have almost no text of its own
+            return bool(bs.page.evaluate(
+                "() => !!document.body && (document.body.innerText.trim().length > 0 || !!document.querySelector('body *'))"))
+        except Exception:
+            return False
 
     @staticmethod
     def _not_a_page(bs: BrowserSession) -> Optional[str]:
