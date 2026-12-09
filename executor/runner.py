@@ -466,54 +466,105 @@ def run_cases(cases: list[ExecCase], ctx: ExecContext, *, execution_id: str = "l
     lock = threading.Lock()
     queue = list(enumerate(cases, 1))
     results: dict[int, CaseResult] = {}
+    inflight: dict[int, tuple[int, ExecCase]] = {}       # slot -> the test it is running now
+    last_error: list[str] = []
+
+    def note(msg: str) -> None:
+        """Tell the activity log; if even that fails (database down), the worker console still gets it."""
+        try:
+            ctx.on_event({"type": "log", "message": msg})
+        except Exception:
+            print(f"[executor] {msg}", flush=True)
+
+    def tries(fn: Callable[[], Any], what: str) -> Any:
+        """Database work around a test (events, saving the result): a short outage must not cost the plan."""
+        for attempt in range(3):
+            try:
+                return fn()
+            except Exception as exc:
+                if attempt == 2:
+                    note(f"Could not {what}: {type(exc).__name__}: {str(exc)[:160]}")
+                    return None
+                time.sleep(1 + attempt * 2)
+
+    def stopping() -> bool:
+        try:
+            return bool(ctx.should_stop())
+        except Exception:
+            return False                                 # cannot read the stop flag: keep going
 
     def worker(slot: int) -> None:
-        # One bad test (or a browser that crashes, e.g. out of memory) must never end the worker: before, the thread
-        # died silently and every test still in the queue was never run while the execution showed "finished".
+        # Nothing may end a worker quietly: a crashing test, a browser that dies (e.g. out of memory) or a database
+        # hiccup while saving. Before, the thread died and every test left in the queue was never run.
         _slot.value = slot
-        pw = sync_playwright().start()
-        browser = None
+        pw = browser = None
         try:
+            pw = sync_playwright().start()
             while True:
                 with lock:
-                    if not queue or ctx.should_stop():
+                    if not queue or stopping():
                         return
                     i, case = queue.pop(0)
-                    ctx.on_event({"type": "case_started", "index": i, "total": len(cases), "case_id": case.id,
-                                  "title": case.title, "slot": slot})
+                    inflight[slot] = (i, case)
+                tries(lambda: ctx.on_event({"type": "case_started", "index": i, "total": len(cases), "case_id": case.id,
+                                            "title": case.title, "slot": slot}), "report the start of a test")
                 try:
                     if browser is None or not browser.is_connected():
                         if browser is not None:
-                            ctx.on_event({"type": "log", "message": f"Browser {slot + 1} stopped working: starting a new one"})
+                            note(f"Browser {slot + 1} stopped working: starting a new one")
                         browser = pw.chromium.launch(headless=ctx.headless, args=LAUNCH_ARGS)
                     r = run_case(case, ctx, execution_id=execution_id, browser=browser)
                 except Exception as exc:
-                    ctx.on_event({"type": "log", "message": f"{case.id}: unexpected error {type(exc).__name__}: "
-                                                            f"{str(exc)[:200]}{_where(exc)}"})
+                    note(f"{case.id}: unexpected error {type(exc).__name__}: {str(exc)[:200]}{_where(exc)}")
                     r = _crashed(case, exc)
                 with lock:
                     results[i] = r
-                    if ctx.store:
-                        ctx.store.save_result(execution_id, r)
-                    ctx.on_event({"type": "case_done", "index": i, "total": len(cases), "case_id": case.id,
-                                  "status": r.status, "mode": r.mode, "reason": r.reason, "duration_s": r.duration_s,
-                                  "timings": r.timings, "llm_calls": r.llm_calls, "slot": slot})
+                    inflight.pop(slot, None)
+                if ctx.store:
+                    tries(lambda: ctx.store.save_result(execution_id, r), f"save the result of {case.id}")
+                tries(lambda: ctx.on_event({"type": "case_done", "index": i, "total": len(cases), "case_id": case.id,
+                                            "status": r.status, "mode": r.mode, "reason": r.reason,
+                                            "duration_s": r.duration_s, "timings": r.timings, "llm_calls": r.llm_calls,
+                                            "slot": slot}), "report the end of a test")
+        except BaseException as exc:                      # the worker itself failed: its test goes back to the queue
+            last_error.append(f"{type(exc).__name__}: {str(exc)[:200]}{_where(exc)}")
+            note(f"Browser worker {slot + 1} stopped: {last_error[-1]}")
+            with lock:
+                if slot in inflight:
+                    queue.insert(0, inflight.pop(slot))
         finally:
-            try:
-                if browser is not None:
-                    browser.close()
-            except Exception:
-                pass
-            finally:
-                pw.stop()
+            for close in ((browser.close if browser is not None else None), (pw.stop if pw is not None else None)):
+                try:
+                    if close:
+                        close()
+                except Exception:
+                    pass
 
-    n = max(1, min(workers, len(cases)))
-    if n == 1:
-        worker(0)
-    else:
-        threads = [threading.Thread(target=worker, args=(k,), daemon=True) for k in range(n)]
+    def run_workers(k: int) -> None:
+        if k == 1:
+            worker(0)
+            return
+        threads = [threading.Thread(target=worker, args=(j,), daemon=True) for j in range(k)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
+
+    run_workers(max(1, min(workers, len(cases))))
+    # tests left behind by a worker that stopped: run them again, one browser at a time
+    for _ in range(2):
+        if not queue or stopping():
+            break
+        note(f"{len(queue)} tests were left behind: running them again")
+        run_workers(1)
+    # still no result (the same failure every time): say so for each test, never leave a test out silently
+    if not stopping():
+        why = last_error[-1] if last_error else "the browser worker stopped"
+        for i, case in list(queue) + list(inflight.values()):
+            if i in results:
+                continue
+            r = _crashed(case, RuntimeError(why))
+            results[i] = r
+            if ctx.store:
+                tries(lambda: ctx.store.save_result(execution_id, r), f"save the result of {case.id}")
     return [results[i] for i in sorted(results)]

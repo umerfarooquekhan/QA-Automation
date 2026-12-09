@@ -39,3 +39,57 @@ def test_every_test_gets_a_result_even_when_some_crash(monkeypatch, workers):
     assert [r.case_id for r in crashed] == ["TC_004", "TC_008", "TC_012", "TC_016", "TC_020"]
     assert all("unexpected error" in r.reason and r.cause == "unclear" for r in crashed)
     assert any("unexpected error RuntimeError" in str(e.get("message")) for e in logs)
+
+
+class FlakyStore:
+    """A database that sometimes fails: every 5th save raises once (then works when tried again)."""
+    def __init__(self):
+        self.saved, self.n = [], 0
+
+    def save_result(self, execution_id, r):
+        self.n += 1
+        if self.n % 5 == 0:
+            raise ConnectionError("database busy (too many operations)")
+        self.saved.append(r.case_id)
+
+    def get_recording(self, uid):
+        return None
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_database_hiccups_and_a_dying_worker_do_not_lose_tests(monkeypatch, workers):
+    died = set()
+
+    def fake_run_case(case, ctx, *, execution_id, browser):
+        if case.id == "TC_007" and case.id not in died:
+            died.add(case.id)
+            raise SystemExit("worker thread killed")       # not an Exception: ends the whole worker
+        return CaseResult(case_uid=case.uid, case_id=case.id, title=case.title, expected=case.expected,
+                          status="passed", mode="replay")
+
+    events = {"n": 0}
+
+    def flaky_events(e):
+        events["n"] += 1
+        if events["n"] % 7 == 0:
+            raise ConnectionError("database busy")
+
+    stop_calls = {"n": 0}
+
+    def flaky_stop():
+        stop_calls["n"] += 1
+        if stop_calls["n"] % 3 == 0:
+            raise ConnectionError("database busy")
+        return False
+
+    monkeypatch.setattr(runner, "run_case", fake_run_case)
+    monkeypatch.setattr(runner, "warm_up_login", lambda cases, ctx: None)
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    store = FlakyStore()
+    cases = [_case(i) for i in range(1, 21)]
+    ctx = ExecContext(values=Values("http://x.test", None, None), llm=None, store=store, headless=True,
+                      on_event=flaky_events, should_stop=flaky_stop)
+    results = run_cases(cases, ctx, execution_id="t", workers=workers)
+    assert sorted(r.case_id for r in results) == sorted(c.id for c in cases)
+    assert all(r.status == "passed" for r in results)            # TC_007 ran again after its worker died
+    assert sorted(store.saved) == sorted(c.id for c in cases)    # every result reached the database
