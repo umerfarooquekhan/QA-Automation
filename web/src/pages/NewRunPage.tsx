@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Clock, Globe, Lock, Play, Plus, SlidersHorizontal, TriangleAlert, UserRound, X } from "lucide-react";
+import { ArrowRight, ChevronDown, Globe, Lock, Plus, ShieldCheck, SlidersHorizontal, TriangleAlert, UserRound, X } from "lucide-react";
 import { useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { useHeader } from "@/app/header-context";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -10,6 +10,7 @@ import { ErrorState } from "@/components/ui/states";
 import { SwitchRow } from "@/components/ui/switch";
 import { api, ApiError, type Environment, type RunCreate } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { useMe } from "@/lib/auth";
 import { useDebounced } from "@/lib/hooks";
 import { minutesText } from "@/lib/format";
 
@@ -24,9 +25,9 @@ const ENVIRONMENTS: { value: Environment | "production"; label: string }[] = [
 
 function EnvironmentPicker({ value, onChange, error }: { value: Environment; onChange: (v: Environment) => void; error?: string }) {
   return (
-    <fieldset className="m-0 flex min-w-0 flex-col gap-1 border-0 p-0">
-      <legend className="sr-only">Environment</legend>
-      <div className="flex flex-wrap gap-1 rounded-full bg-track p-1">
+    <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
+      <legend className="mb-2 p-0 text-sm font-[650] text-ink">Environment</legend>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {ENVIRONMENTS.map((e) => {
           const disabled = e.value === "production";
           const checked = value === e.value;
@@ -35,8 +36,10 @@ function EnvironmentPicker({ value, onChange, error }: { value: Environment; onC
               key={e.value}
               title={disabled ? "Production is blocked on purpose. The agent fills forms and clicks buttons, so it only runs on test data." : undefined}
               className={cn(
-                "inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ink",
-                disabled ? "cursor-not-allowed text-faint" : checked ? "cursor-pointer bg-surface text-ink shadow-[0_1px_3px_rgba(17,17,16,0.15)]" : "cursor-pointer text-muted hover:text-ink",
+                "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-[var(--radius-control)] border bg-surface px-3 text-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ink",
+                disabled ? "cursor-not-allowed border-dashed border-line-strong bg-surface-muted text-faint"
+                  : checked ? "cursor-pointer border-ink font-[650] text-ink shadow-[inset_0_0_0_0.5px_var(--color-ink)]"
+                  : "cursor-pointer border-line text-muted hover:border-line-strong hover:text-ink",
               )}
             >
               <input
@@ -48,7 +51,7 @@ function EnvironmentPicker({ value, onChange, error }: { value: Environment; onC
                 onChange={() => onChange(e.value as Environment)}
                 className="sr-only"
               />
-              {disabled ? <Lock className="size-3" aria-hidden="true" /> : null}
+              {disabled ? <Lock className="size-3.5" aria-hidden="true" /> : null}
               {e.label}
               {disabled ? <span className="sr-only"> (blocked: the agent only runs on test data)</span> : null}
             </label>
@@ -61,8 +64,9 @@ function EnvironmentPicker({ value, onChange, error }: { value: Environment; onC
 }
 
 /** A section that opens and closes; it stays open while it holds an error. */
-function Section({ icon, title, note, summary, open, onToggle, forceOpen, children }: {
-  icon: ReactNode; title: string; note: string; summary: ReactNode; open: boolean; onToggle: () => void; forceOpen?: boolean; children: ReactNode;
+function Section({ icon, title, note, summary, open, onToggle, forceOpen, badge, action, extra, children }: {
+  icon: ReactNode; title: string; note?: string; summary: ReactNode; open: boolean; onToggle: () => void; forceOpen?: boolean;
+  badge?: ReactNode; action?: string; extra?: ReactNode; children: ReactNode;
 }) {
   const shown = open || Boolean(forceOpen);
   const bodyId = `section-${title.toLowerCase().replace(/\W+/g, "-")}`;
@@ -73,18 +77,26 @@ function Section({ icon, title, note, summary, open, onToggle, forceOpen, childr
         onClick={onToggle}
         aria-expanded={shown}
         aria-controls={bodyId}
-        className="flex min-h-16 w-full cursor-pointer items-center gap-3.5 border-0 bg-transparent px-5 py-3.5 text-left text-ink"
+        className="flex min-h-[72px] w-full cursor-pointer items-center gap-3.5 border-0 bg-transparent px-6 py-4 text-left text-ink"
       >
-        <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-track" aria-hidden="true">{icon}</span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="font-[650]">
-            {title} <span className="font-medium text-muted">· {note}</span>
+        <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-track" aria-hidden="true">{icon}</span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-[15px] font-[650]">
+            {title} {note ? <span className="font-normal text-faint">· {note}</span> : null}
           </span>
-          <span className="truncate text-[13px] text-muted">{summary}</span>
+          <span className="truncate text-sm text-muted">{summary}</span>
         </span>
-        <ChevronDown className={cn("size-4 shrink-0 text-muted transition-transform", shown && "rotate-180")} aria-hidden="true" />
+        {badge}
+        {action ? (
+          <span className="inline-flex min-h-10 shrink-0 items-center rounded-[var(--radius-control)] border border-line-strong bg-surface px-3.5 text-sm font-medium">
+            {shown ? "Done" : action}
+          </span>
+        ) : (
+          <ChevronDown className={cn("size-4 shrink-0 text-muted transition-transform", shown && "rotate-180")} aria-hidden="true" />
+        )}
       </button>
-      {shown ? <div id={bodyId} className="px-5 pt-1 pb-5">{children}</div> : null}
+      {extra && !shown ? <div className="px-6 pb-5">{extra}</div> : null}
+      {shown ? <div id={bodyId} className="border-t border-track px-6 pt-5 pb-6">{children}</div> : null}
     </Card>
   );
 }
@@ -170,14 +182,20 @@ function NumberField({ label, value, onChange, min, max, error }: { label: strin
 }
 
 const STEPS: [string, string][] = [
-  ["Login page first", "Test cases for the login page are written before the agent signs in."],
-  ["Page by page", "It opens each page, reads it and writes test cases. Nothing is changed or deleted."],
-  ["You stay in control", "It pauses for OTP, captcha or Cloudflare and continues when you are done."],
-  ["Test plan", "Every test goes into the plan. Untick what you do not want and run it."],
+  ["Login page first", "Tests for sign-in are written before the agent logs in."],
+  ["Page by page", "Each page is opened, read and turned into test cases."],
+  ["You step in when needed", "On an OTP or captcha it pauses and waits for you."],
+  ["Review and run", "Untick what you don't need, then run the plan."],
 ];
 
 export function NewRunPage() {
-  useHeader([{ label: "Explore a site" }]);
+  useHeader(
+    [{ label: "New exploration" }],
+    <>
+      <a href="/landing/#how" className="hidden rounded-[var(--radius-control)] px-2.5 py-2 text-sm text-muted no-underline hover:text-ink sm:inline-flex">How it works</a>
+      <Link to="/" className="inline-flex min-h-10 items-center rounded-[var(--radius-control)] border border-line-strong bg-surface px-3.5 text-sm font-medium text-ink no-underline hover:bg-surface-muted">Past explorations</Link>
+    </>,
+  );
   const navigate = useNavigate();
   const qc = useQueryClient();
 
@@ -195,9 +213,10 @@ export function NewRunPage() {
   const [clicks, setClicks] = useState(true);
   const [publicPages, setPublicPages] = useState(true);
   const [confirmed, setConfirmed] = useState(false);
-  const [accountOpen, setAccountOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  const me = useMe();
   const health = useQuery({ queryKey: ["health"], queryFn: api.health, refetchInterval: 15_000 });
   const debouncedPages = useDebounced(maxPages, 400);
   const est = useQuery({
@@ -235,143 +254,148 @@ export function NewRunPage() {
   };
 
   const estimate = est.data;
-  const estimateText = estimate?.estimate_seconds
-    ? `About ${minutesText(estimate.estimate_seconds)} for up to ${estimate.max_pages} pages`
-    : `Up to ${Number.isNaN(maxPages) ? "?" : maxPages} pages · usually 10-60 seconds each`;
+  const pagesText = Number.isNaN(maxPages) ? "?" : String(maxPages);
+  const credits = me.data?.credits;
+  const timeText = estimate?.estimate_seconds ? `about ${minutesText(estimate.estimate_seconds)}` : "10-60 s per page";
   const estimateTitle = estimate?.estimate_seconds
     ? `Based on your last ${estimate.based_on_runs} ${estimate.based_on_runs === 1 ? "run" : "runs"}. You can stop at any time.`
     : "An estimate appears after your first finished run. You can stop at any time.";
-  const accountSummary = username.trim() ? username.trim() : "Without one the agent explores public pages only.";
-  const settingsSummary = [
-    `${Number.isNaN(maxPages) ? "?" : maxPages} pages`,
+  const accountSummary = username.trim() ? username.trim() : "Add one so the agent can test pages behind the login too.";
+  const chips = [
+    `Up to ${pagesText} pages`,
     `${Number.isNaN(maxDepth) ? "?" : maxDepth} clicks deep`,
-    vision ? "reads screenshots" : null,
-    clicks ? "opens menus" : null,
-    publicPages ? "public pages first" : null,
-    context.trim() ? "business context added" : null,
-    `never touches ${BUILT_IN.length + words.length} actions`,
-  ].filter(Boolean).join(" · ");
+    vision ? "Reads screenshots" : null,
+    clicks ? "Opens menus" : null,
+    publicPages ? "Public pages first" : null,
+    context.trim() ? "Business context added" : null,
+    `Never touches ${BUILT_IN.length + words.length} actions`,
+  ].filter(Boolean) as string[];
 
   return (
     <form onSubmit={submit} noValidate className="contents">
-      {health.data && !health.data.worker_online ? (
-        <Card tone="warn" padding="sm" role="status" className="mx-auto w-full max-w-[780px]">
-          <div className="flex items-start gap-2.5 text-[13px] text-banner-fg">
-            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-banner-icon" aria-hidden="true" />
-            <span>
-              <span className="font-[650]">The worker is not running.</span> A new run waits in the queue until you start it with{" "}
-              <code className="font-mono">python -m api.worker</code>.
-            </span>
-          </div>
-        </Card>
-      ) : null}
+      <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-7 pb-10">
+        {health.data && !health.data.worker_online ? (
+          <Card tone="warn" padding="sm" role="status">
+            <div className="flex items-start gap-2.5 text-[13px] text-banner-fg">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-banner-icon" aria-hidden="true" />
+              <span>
+                <span className="font-[650]">The worker is not running.</span> A new run waits in the queue until you start it with{" "}
+                <code className="font-mono">python -m api.worker</code>.
+              </span>
+            </div>
+          </Card>
+        ) : null}
 
-      <div className="mx-auto flex w-full max-w-[780px] flex-col gap-5 pt-6 pb-10">
-        <div className="flex flex-col items-center gap-2 text-center">
-          <span className="text-[13px] font-semibold tracking-[0.08em] text-muted uppercase">New exploration</span>
-          <h1 className="m-0 font-serif text-[44px] leading-[1.08] font-normal tracking-[-0.01em] text-ink">What should the agent test?</h1>
-          <p className="m-0 max-w-[560px] text-base text-muted">
-            Paste a staging URL. The agent opens every page, writes the test cases and shows you what it found.
+        <div className="flex flex-col gap-2">
+          <span className="text-xs font-semibold tracking-[0.08em] text-ok-fg uppercase">Step 1 of 2 · Explore</span>
+          <h1 className="m-0 font-display text-[34px] leading-[1.15] font-semibold tracking-[-0.02em] text-ink">Explore a site</h1>
+          <p className="m-0 max-w-[640px] text-base leading-relaxed text-muted">
+            Paste a staging URL. Proofrun opens every page, writes test cases for what it finds, and turns them into a test plan you can run.
           </p>
         </div>
 
-        <Card padding="none" className="p-3.5 shadow-[0_10px_30px_rgba(17,17,16,0.06)]">
-          <div className="flex flex-wrap items-stretch gap-2.5">
-            <label htmlFor="run-url" className="sr-only">Landing or login URL</label>
-            <div className={cn(
-              "flex min-h-14 min-w-0 flex-[1_1_320px] items-center gap-2.5 rounded-[var(--radius-control)] bg-page px-3.5 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ink",
-              fields.url && "outline-2 outline-danger-fg",
-            )}>
-              <Globe className="size-5 shrink-0 text-faint" aria-hidden="true" />
-              <input
-                id="run-url"
-                type="url"
-                required
-                placeholder="https://staging.example.com/"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                autoComplete="url"
-                aria-invalid={Boolean(fields.url)}
-                aria-describedby={fields.url ? "url-err" : "url-hint"}
-                className="min-w-0 flex-1 border-0 bg-transparent text-[17px] text-ink outline-none placeholder:text-faint"
-              />
-            </div>
-            <Button type="submit" variant="primary" loading={create.isPending} disabled={!confirmed || !url.trim()} className="min-h-14 flex-[0_1_auto] px-6 text-base">
-              <Play aria-hidden="true" />
-              Start exploring
-            </Button>
-          </div>
-          {fields.url ? (
-            <div id="url-err" role="alert" className="mt-2 px-1 text-xs font-semibold text-danger-fg">{fields.url}</div>
-          ) : (
-            <span id="url-hint" className="sr-only">The agent finds the login page from here.</span>
-          )}
+        <div className="flex flex-wrap items-start gap-6">
+          <div className="flex min-w-0 flex-[999_1_520px] flex-col gap-4">
+            <Card padding="none" className="flex flex-col gap-5 p-6">
+              <div className="flex flex-col gap-2">
+                <label htmlFor="run-url" className="text-sm font-[650] text-ink">Site URL</label>
+                <div className="flex flex-wrap items-stretch gap-2.5">
+                  <div className={cn(
+                    "flex min-h-[52px] min-w-0 flex-[1_1_320px] items-center gap-2.5 rounded-[var(--radius-control)] border border-line-strong bg-surface px-3.5 shadow-[0_0_0_4px_var(--color-track)] has-[:focus-visible]:border-ink",
+                    fields.url && "border-danger-fg",
+                  )}>
+                    <Globe className="size-[18px] shrink-0 text-faint" aria-hidden="true" />
+                    <input
+                      id="run-url"
+                      type="url"
+                      required
+                      placeholder="https://staging.yourapp.com"
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      autoComplete="url"
+                      aria-invalid={Boolean(fields.url)}
+                      aria-describedby={fields.url ? "url-err" : "url-hint"}
+                      className="min-w-0 flex-1 border-0 bg-transparent text-base text-ink outline-none placeholder:text-faint"
+                    />
+                  </div>
+                  <Button type="submit" variant="primary" loading={create.isPending} disabled={!confirmed || !url.trim()} className="min-h-[52px] flex-[0_1_auto] px-[22px] text-[15px]">
+                    Start exploring
+                    <ArrowRight aria-hidden="true" />
+                  </Button>
+                </div>
+                {fields.url ? (
+                  <div id="url-err" role="alert" className="text-xs font-semibold text-danger-fg">{fields.url}</div>
+                ) : (
+                  <span id="url-hint" className="sr-only">The agent finds the login page from here.</span>
+                )}
+              </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-1 pt-3.5">
-            <EnvironmentPicker value={environment} onChange={setEnvironment} error={fields.environment} />
-            <span className="inline-flex items-center gap-2 text-[13px] text-muted" title={estimateTitle} aria-live="polite">
-              <Clock className="size-3.5 shrink-0" aria-hidden="true" />
-              {estimateText}
-            </span>
-          </div>
+              <EnvironmentPicker value={environment} onChange={setEnvironment} error={fields.environment} />
 
-          <div className="mt-3.5 border-t border-line px-1 pt-3.5">
-            <label className="flex cursor-pointer items-start gap-2.5 text-[13px] text-muted">
-              <input
-                type="checkbox"
-                checked={confirmed}
-                onChange={(e) => setConfirmed(e.target.checked)}
-                className="mt-0.5 size-[18px] shrink-0 cursor-pointer accent-ink"
-                aria-invalid={Boolean(fields.staging_confirmed)}
-                aria-describedby={fields.staging_confirmed ? "confirm-err" : undefined}
-              />
-              <span>
-                <span className="font-[650] text-ink">This is a test or staging environment.</span> The account and data may be changed by the agent.
-                {!confirmed ? <span className="text-faint"> Tick this to start.</span> : null}
-              </span>
-            </label>
-            {fields.staging_confirmed ? <div id="confirm-err" role="alert" className="mt-2 text-xs font-semibold text-danger-fg">{fields.staging_confirmed}</div> : null}
-          </div>
-        </Card>
+              <div>
+                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-banner-line bg-banner-bg px-4 py-3.5 text-sm leading-normal text-banner-fg">
+                  <input
+                    type="checkbox"
+                    checked={confirmed}
+                    onChange={(e) => setConfirmed(e.target.checked)}
+                    className="mt-0.5 size-[18px] shrink-0 cursor-pointer accent-ink"
+                    aria-invalid={Boolean(fields.staging_confirmed)}
+                    aria-describedby={fields.staging_confirmed ? "confirm-err" : undefined}
+                  />
+                  <span>
+                    <span className="font-[650]">I confirm this is a test or staging site.</span> Proofrun may sign in, fill forms and change test data here. It never deletes, pays or logs out.
+                  </span>
+                </label>
+                {fields.staging_confirmed ? <div id="confirm-err" role="alert" className="mt-2 text-xs font-semibold text-danger-fg">{fields.staging_confirmed}</div> : null}
+              </div>
+            </Card>
 
-        {create.isError && !Object.keys(fields).length ? <ErrorState error={create.error} /> : null}
+            {create.isError && !Object.keys(fields).length ? <ErrorState error={create.error} /> : null}
 
-        <Section
-          icon={<UserRound className="size-[18px]" />}
-          title="Test account"
-          note="optional"
-          summary={accountSummary}
-          open={accountOpen}
-          onToggle={() => setAccountOpen((o) => !o)}
-          forceOpen={accountError}
-        >
-          <div className="flex flex-wrap gap-3">
-            <Field label="Username or email" className="flex-[1_1_240px]" error={fields.username}>
-              {({ id, describedBy, invalid }) => (
-                <Input id={id} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" aria-describedby={describedBy} aria-invalid={invalid} />
-              )}
-            </Field>
-            <Field label="Password" className="flex-[1_1_240px]" error={fields.password ?? fields.form}>
-              {({ id, describedBy, invalid }) => (
-                <Input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" aria-describedby={describedBy} aria-invalid={invalid} />
-              )}
-            </Field>
-          </div>
-          <div className="mt-3 flex items-start gap-2.5 text-[13px] text-muted">
-            <Lock className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden="true" />
-            <span>Stored encrypted and used only for this run. Leave both empty to explore public pages only. If an OTP, captcha or bot check appears, the agent pauses and waits for you.</span>
-          </div>
-        </Section>
+            <Section
+              icon={<UserRound className="size-[18px]" />}
+              title="Test account"
+              note="optional"
+              summary={accountSummary}
+              open={accountOpen}
+              onToggle={() => setAccountOpen((o) => !o)}
+              forceOpen={accountError}
+              badge={<span className="hidden shrink-0 rounded-full bg-ok-bg px-2.5 py-1 text-xs font-semibold text-ok-fg sm:inline-flex">Encrypted</span>}
+            >
+              <div className="flex flex-wrap gap-3.5">
+                <Field label="Username or email" className="flex-[1_1_240px]" error={fields.username}>
+                  {({ id, describedBy, invalid }) => (
+                    <Input id={id} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="qa@yourapp.com" autoComplete="off" aria-describedby={describedBy} aria-invalid={invalid} />
+                  )}
+                </Field>
+                <Field label="Password" className="flex-[1_1_240px]" error={fields.password ?? fields.form}>
+                  {({ id, describedBy, invalid }) => (
+                    <Input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Stored encrypted, never shown again" autoComplete="new-password" aria-describedby={describedBy} aria-invalid={invalid} />
+                  )}
+                </Field>
+              </div>
+              <div className="mt-3 flex items-start gap-2.5 text-[13px] text-muted">
+                <Lock className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden="true" />
+                <span>Used only for this run. Leave both empty to explore public pages only. If an OTP, captcha or bot check appears, the agent pauses and waits for you.</span>
+              </div>
+            </Section>
 
-        <Section
-          icon={<SlidersHorizontal className="size-[18px]" />}
-          title="Settings"
-          note="the defaults suit most sites"
-          summary={settingsSummary}
-          open={settingsOpen}
-          onToggle={() => setSettingsOpen((o) => !o)}
-          forceOpen={settingsError}
-        >
+            <Section
+              icon={<SlidersHorizontal className="size-[18px]" />}
+              title="Exploration settings"
+              summary="The defaults suit most sites."
+              open={settingsOpen}
+              onToggle={() => setSettingsOpen((o) => !o)}
+              forceOpen={settingsError}
+              action="Edit"
+              extra={
+                <ul className="m-0 flex list-none flex-wrap gap-2 p-0" aria-label="Current settings">
+                  {chips.map((c) => (
+                    <li key={c} className="rounded-full bg-neutral-bg px-3 py-1.5 text-[13px] text-neutral-fg">{c}</li>
+                  ))}
+                </ul>
+              }
+            >
           <div className="mb-[18px] flex flex-wrap gap-3">
             <NumberField label="Max pages" value={maxPages} onChange={setMaxPages} min={1} max={500} error={fields["limits.max_pages"]} />
             <NumberField label="Max depth" value={maxDepth} onChange={setMaxDepth} min={1} max={10} error={fields["limits.max_depth"]} />
@@ -391,18 +415,49 @@ export function NewRunPage() {
             </Field>
           </div>
         </Section>
+          </div>
 
-        <ol className="m-0 mt-3 grid list-none grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-4 p-0" aria-label="What happens next">
-          {STEPS.map(([t, d], i) => (
-            <li key={t} className="flex gap-3">
-              <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-ink text-[13px] font-bold text-white" aria-hidden="true">{i + 1}</div>
-              <div className="text-sm">
-                <div className="font-[650]">{t}</div>
-                <div className="text-[13px] text-muted">{d}</div>
+          <aside className="flex min-w-0 flex-[1_1_300px] flex-col gap-4">
+            <Card padding="lg" className="flex flex-col gap-4">
+              <h2 className="m-0 text-[15px] font-[650]">This exploration</h2>
+              <dl className="m-0 flex flex-col gap-3 text-sm">
+                <div className="flex justify-between gap-3"><dt className="text-muted">Pages</dt><dd className="m-0 font-[650]">up to {pagesText}</dd></div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted">Credits</dt>
+                  <dd className="m-0 font-[650]">up to {pagesText}{credits != null ? ` of ${credits}` : ""}</dd>
+                </div>
+                <div className="flex justify-between gap-3" title={estimateTitle}>
+                  <dt className="text-muted">Time</dt>
+                  <dd className="m-0 font-[650]" aria-live="polite">{timeText}</dd>
+                </div>
+              </dl>
+              <p className="m-0 border-t border-track pt-3.5 text-[13px] leading-normal text-faint">Unused credits come back when the run ends.</p>
+            </Card>
+
+            <Card padding="lg" className="flex flex-col gap-4">
+              <h2 className="m-0 text-[15px] font-[650]">What happens next</h2>
+              <ol className="m-0 flex list-none flex-col gap-4 p-0">
+                {STEPS.map(([t, d], i) => (
+                  <li key={t} className="flex gap-3">
+                    <div className="flex size-[26px] shrink-0 items-center justify-center rounded-full bg-ink text-[13px] font-semibold text-white" aria-hidden="true">{i + 1}</div>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-sm font-[650]">{t}</span>
+                      <span className="text-[13px] leading-normal text-muted">{d}</span>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </Card>
+
+            <section className="on-dark flex flex-col gap-3 rounded-[var(--radius-card)] bg-side p-[22px] text-side-text">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="size-[18px] text-side-ok-fg" strokeWidth={1.8} aria-hidden="true" />
+                <h2 className="m-0 text-[15px] font-[650] text-white">Safe by design</h2>
               </div>
-            </li>
-          ))}
-        </ol>
+              <p className="m-0 text-[13px] leading-relaxed">While exploring, the agent only reads. It never deletes, buys, pays, logs out or changes passwords.</p>
+            </section>
+          </aside>
+        </div>
       </div>
     </form>
   );

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Camera, Check, Eye, EyeOff, Lock, Mail, ShieldCheck, TriangleAlert, User, UserRoundCheck } from "lucide-react";
+import { ArrowRight, Check, Eye, EyeOff, Lock, Mail, TriangleAlert, User } from "lucide-react";
 import { useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
 import { ApiError, api } from "@/lib/api";
@@ -26,58 +26,15 @@ function Logo({ dark = false }: { dark?: boolean }) {
   );
 }
 
-const EXAMPLE_PAGES = [
-  ["/login", "9 test cases"],
-  ["/dashboard", "4 test cases"],
-  ["/admin/users", "7 test cases"],
-  ["/leave/list", "3 test cases"],
-  ["/recruitment/candidates", "7 test cases"],
-];
-
-/** An example run that plays in a loop: what the agent does, shown instead of told. */
-function ExampleRun() {
-  return (
-    <div className="w-full max-w-[460px] rounded-2xl border border-side-line bg-side-card p-5 shadow-[0_30px_80px_rgba(0,0,0,0.45)]" aria-hidden="true">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span className="size-2 shrink-0 rounded-full bg-[#7ce3a8] animate-pulse-dot" />
-          <span className="truncate text-[13px] font-semibold text-white">Exploring staging.yourapp.com</span>
-        </div>
-        <span className="shrink-0 rounded-full border border-side-badge-line px-2.5 py-0.5 text-[11px] font-semibold tracking-[0.06em] text-side-muted uppercase">Example</span>
-      </div>
-      <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-side-active">
-        <div className="h-full rounded-full bg-[#7ce3a8] animate-fill" />
-      </div>
-      <ul className="m-0 mt-4 flex list-none flex-col gap-2 p-0">
-        {EXAMPLE_PAGES.map(([path, cases], i) => (
-          <li
-            key={path}
-            className="flex items-center gap-3 rounded-[10px] bg-side-active/60 px-3 py-2.5 animate-row-in"
-            style={{ animationDelay: `${i * 0.9}s` }}
-          >
-            <span className="relative flex size-5 shrink-0 items-center justify-center rounded-full border border-side-badge-line">
-              <span className="absolute inset-0 flex items-center justify-center rounded-full bg-[#7ce3a8] animate-tick" style={{ animationDelay: `${i * 0.9 + 0.6}s` }}>
-                <Check className="size-3 text-[#0b0b0a]" strokeWidth={3} />
-              </span>
-            </span>
-            <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-side-text">{path}</span>
-            <span className="shrink-0 text-xs text-side-muted">{cases}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-const PROMISES: [typeof ShieldCheck, string][] = [
-  [ShieldCheck, "Never deletes, buys or logs out on your site"],
-  [UserRoundCheck, "Pauses for OTP and captcha, you finish them live"],
-  [Camera, "Proof for every result: checks, screenshots, video"],
+const PROMISES: [string, string][] = [
+  ["Test cases from your real pages,", "not a template."],
+  ["Re-run in one click", "after every release."],
+  ["Safe on staging:", "never deletes, buys or logs out."],
 ];
 
 function BrandPanel({ title, text }: { title: string; text: string }) {
   return (
-    <aside className="on-dark relative hidden flex-col justify-between overflow-hidden bg-side px-12 py-10 text-white lg:flex xl:px-16">
+    <aside className="on-dark relative hidden flex-col justify-between gap-10 overflow-hidden bg-side px-12 py-10 text-white lg:flex xl:px-16">
       <div
         className="pointer-events-none absolute inset-0 opacity-[0.35]"
         style={{ backgroundImage: "radial-gradient(rgb(255 255 255 / 0.09) 1px, transparent 1px)", backgroundSize: "22px 22px" }}
@@ -86,21 +43,22 @@ function BrandPanel({ title, text }: { title: string; text: string }) {
       <div className="relative">
         <Logo dark />
       </div>
-      <div className="relative flex flex-col gap-9 py-10">
-        <div className="animate-rise">
-          <h2 className="m-0 max-w-[480px] font-display text-[44px] leading-[1.06] font-bold tracking-[-0.03em]">{title}</h2>
-          <p className="m-0 mt-4 max-w-[440px] text-[17px] leading-relaxed text-side-text">{text}</p>
-        </div>
-        <ExampleRun />
+      <div className="relative flex max-w-[560px] flex-col gap-5 animate-rise">
+        <span className="text-xs font-semibold tracking-[0.1em] text-[#7ce3a8] uppercase">AI QA for web apps</span>
+        <h2 className="m-0 font-display text-[52px] leading-[1.05] font-bold tracking-[-0.03em] whitespace-pre-line">{title}</h2>
+        <p className="m-0 text-[17px] leading-relaxed text-side-soft">{text}</p>
+        <ul className="m-0 mt-3 flex list-none flex-col gap-3.5 p-0">
+          {PROMISES.map(([strong, rest]) => (
+            <li key={strong} className="flex items-start gap-3 text-[15px] leading-normal text-side-text">
+              <Check className="mt-0.5 size-5 shrink-0 text-[#7ce3a8]" strokeWidth={2} aria-hidden="true" />
+              <span>
+                <span className="font-semibold text-white">{strong}</span> {rest}
+              </span>
+            </li>
+          ))}
+        </ul>
       </div>
-      <ul className="relative m-0 flex list-none flex-col gap-3 p-0">
-        {PROMISES.map(([Icon, t]) => (
-          <li key={t} className="flex items-center gap-3 text-sm text-side-soft">
-            <Icon className="size-4 shrink-0 text-[#7ce3a8]" strokeWidth={1.8} aria-hidden="true" />
-            {t}
-          </li>
-        ))}
-      </ul>
+      <p className="relative m-0 text-[13px] text-side-muted">Your runs, test plans and reports stay saved in your workspace.</p>
     </aside>
   );
 }
@@ -273,22 +231,22 @@ export function LoginPage() {
   };
   return (
     <AuthLayout
-      panelTitle="Your test runs are where you left them."
-      panelText="Runs, test plans, results and reports: all saved in your workspace."
-      title="Log in to Proofrun"
-      subtitle="Welcome back. Enter your details to continue."
+      panelTitle={"Paste a URL.\nGet a tested app."}
+      panelText="Proofrun explores your staging site, writes the test cases and runs them, with a screenshot and a clear reason for every result."
+      title="Welcome back"
+      subtitle="Log in to see your test plans and results."
       footer={
         <>
           New to Proofrun?{" "}
           <Link to={withNext("/signup", params.get("next"))} className="font-semibold text-ink underline-offset-4 hover:underline">
-            Create an account
+            Create a free account
           </Link>
         </>
       }
     >
       <form onSubmit={onSubmit} className="flex flex-col gap-5" noValidate>
         <FormError key={submit.failureCount} error={submit.error} />
-        <TextInput id="login-email" icon={Mail} label="Email" type="email" autoComplete="email" placeholder="you@company.com" autoFocus required value={email} onChange={(e) => setEmail(e.target.value)} />
+        <TextInput id="login-email" icon={Mail} label="Work email" type="email" autoComplete="email" placeholder="you@company.com" autoFocus required value={email} onChange={(e) => setEmail(e.target.value)} />
         <PasswordInput id="login-password" label="Password" autoComplete="current-password" placeholder="Your password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         <SubmitButton pending={submit.isPending} disabled={!email.trim() || !password}>
           Log in
@@ -315,8 +273,8 @@ export function SignupPage() {
   };
   return (
     <AuthLayout
-      panelTitle="Paste a URL. Get a tested app."
-      panelText="Agents explore every page of your web app, write the test plan, run it in a real browser and show you the proof."
+      panelTitle="Start testing your app today."
+      panelText="Create a free account, paste your staging URL and get your first test plan in minutes."
       title="Create your account"
       subtitle={
         free > 0 ? (

@@ -1,9 +1,8 @@
-import { Check, Compass, Coins, House, ListChecks, LogOut, Play, FileText, Settings, type LucideIcon } from "lucide-react";
+import { Check, Compass, House, ListChecks, LogOut, Play, FileText, Settings, type LucideIcon } from "lucide-react";
 import { Link, useLocation } from "react-router";
 import { api } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { cn } from "@/lib/cn";
-import { useProject } from "./useProject";
 
 type NavItem = { to: string; label: string; icon: LucideIcon; phase2?: boolean; match: (path: string) => boolean };
 
@@ -11,7 +10,7 @@ const NAV: NavItem[] = [
   { to: "/", label: "Overview", icon: House, match: (p) => p === "/" },
   { to: "/explore", label: "Explore a site", icon: Compass, match: (p) => p === "/explore" || /^\/runs\/[^/]+\/?$/.test(p) },
   { to: "/cases", label: "Test cases", icon: ListChecks, match: (p) => p === "/cases" || /^\/runs\/[^/]+\/cases/.test(p) },
-  { to: "/execution", label: "Execution", icon: Play, match: (p) => p.startsWith("/execution") },
+  { to: "/execution", label: "Executions", icon: Play, match: (p) => p.startsWith("/execution") },
   { to: "/reports", label: "Reports", icon: FileText, match: (p) => p.startsWith("/reports") },
   { to: "/settings", label: "Settings", icon: Settings, match: (p) => p.startsWith("/settings") },
 ];
@@ -25,7 +24,6 @@ function initials(name: string) {
 
 export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { pathname } = useLocation();
-  const project = useProject();
   const me = useMe();
   const user = me.data?.user ?? null;
   const logout = async () => {
@@ -39,13 +37,14 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div className="on-dark flex h-full flex-col gap-5 bg-side px-3 py-[18px] text-white">
       <Link to="/" onClick={onNavigate} className="flex min-h-11 items-center gap-2.5 rounded-[var(--radius-control)] px-2.5 text-white no-underline">
-        <span className="flex size-8 items-center justify-center rounded-[9px] bg-white text-side">
-          <Check className="size-[19px]" strokeWidth={1.8} aria-hidden="true" />
+        <span className="flex size-8 items-center justify-center rounded-[9px] border border-side-line bg-side-card">
+          <Check className="size-[17px] text-side-ok-fg" strokeWidth={2.4} aria-hidden="true" />
         </span>
-        <span className="text-lg font-bold tracking-[-0.02em]">QA Platform</span>
+        <span className="font-display text-lg font-semibold tracking-[-0.01em]">Proofrun</span>
       </Link>
 
       <nav aria-label="Main" className="flex flex-col gap-1">
+        <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-[0.08em] text-side-muted uppercase">Workspace</div>
         {NAV.map((item) => {
           const active = item.match(pathname);
           const Icon = item.icon;
@@ -70,32 +69,14 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         })}
       </nav>
 
-      <div className="px-2.5 text-xs font-semibold tracking-[0.04em] text-side-muted uppercase">Current project</div>
-      <div className="-mt-3 flex flex-col gap-2 rounded-xl border border-side-line bg-side-card p-3">
-        <div className="truncate text-sm font-[650]" title={project.name ?? undefined}>
-          {project.isLoading ? "Loading..." : project.name ?? "No runs yet"}
-        </div>
-        <div>
-          <span className="inline-flex items-center gap-[5px] rounded-full bg-side-ok-bg px-[9px] py-[3px] text-xs font-semibold text-side-ok-fg">
-            <Check className="size-3" strokeWidth={2} aria-hidden="true" />
-            Staging only
-          </span>
-        </div>
-      </div>
-
-      <div className="flex flex-col gap-2 rounded-xl border border-side-line p-3.5">
-        <div className="text-[13px] font-[650]">Safe by design</div>
-        <div className="text-xs leading-normal text-side-soft">
-          The agent only observes. It never submits, deletes or buys anything while exploring.
-        </div>
-      </div>
-
       {user ? (
         <div className="mt-auto flex flex-col gap-3 border-t border-side-line pt-3.5">
-          <div className="flex items-center gap-2 rounded-[var(--radius-control)] bg-side-card px-3 py-2.5 text-[13px]" title="1 credit = 1 page explored or 1 test run">
-            <Coins className="size-4 text-side-soft" strokeWidth={1.8} aria-hidden="true" />
-            <span className="font-[650]">{me.data?.credits ?? 0}</span>
-            <span className="text-side-muted">credits left</span>
+          <div className="flex flex-col gap-1.5 rounded-xl border border-side-line bg-side-card p-3.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[13px] text-side-soft">Credits left</span>
+              <span className="text-base font-semibold text-white">{me.data?.credits ?? 0}</span>
+            </div>
+            <span className="text-xs leading-normal text-side-muted">1 credit = 1 page explored or 1 test run.</span>
           </div>
           <div className="flex items-center gap-2.5">
             <div className="flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-avatar-bg text-[13px] font-bold text-avatar-fg" aria-hidden="true">
