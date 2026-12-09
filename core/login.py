@@ -125,6 +125,7 @@ def login(
     *,
     max_rounds: int = 5,
     save_session: bool = True,
+    state_file: Optional[Path] = None,
 ) -> LoginResult:
     gate = gate or PollingHumanGate()
     handoffs: list[str] = []
@@ -144,7 +145,7 @@ def login(
         if form is None:
             if rnd == 0:
                 return LoginResult(False, "no login form found on the page", page.url, handoffs)
-            return _success(session, url, handoffs)
+            return _success(session, url, handoffs, state_file)
 
         if form.password and password_submitted:
             msg = snap.data["messages"][0] if snap.data["messages"] else "login form is still showing"
@@ -170,10 +171,13 @@ def login(
     return LoginResult(False, f"login did not complete after {max_rounds} steps", page.url, handoffs)
 
 
-def _success(session: BrowserSession, start_url: str, handoffs: list[str]) -> LoginResult:
+def _success(session: BrowserSession, start_url: str, handoffs: list[str],
+             state_file: Optional[Path] = None) -> LoginResult:
+    """state_file: where this job keeps its login. Jobs of different users must never share one (the default,
+    one file per site, is only for the command-line tools)."""
     saved = None
     try:
-        saved = session.save_state(session_file_for(start_url))
+        saved = session.save_state(state_file or session_file_for(start_url))
     except Exception:
         pass
     return LoginResult(True, "logged in", session.page.url, handoffs, saved)

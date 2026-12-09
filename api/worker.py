@@ -105,14 +105,20 @@ class Worker:
         self.workers = self.store.db["workers"]
         self.events_coll = self.store.db["run_events"]
         self._stop = threading.Event()
-        self._current: Optional[str] = None
+        # several jobs (explorations and executions of any user) run at the same time, one thread each; one
+        # user's long job no longer makes everybody else wait in the queue
+        self.max_jobs = max(1, int(os.getenv("WORKER_JOBS", "3")))
+        self._jobs_lock = threading.Lock()
+        self._active: set[str] = set()
+        self._threads: list[threading.Thread] = []
         ensure_event_indexes(self.events_coll)
         self.store.ensure_indexes()
 
     # ------------------------------------------------------------ lifecycle
     def heartbeat(self) -> None:
         self.workers.update_one({"_id": self.worker_id}, {"$set": {
-            "last_seen": _now(), "run_id": self._current, "pid": os.getpid(), "host": socket.gethostname()}}, upsert=True)
+            "last_seen": _now(), "run_id": next(iter(self._active), None), "run_ids": sorted(self._active),
+            "pid": os.getpid(), "host": socket.gethostname()}}, upsert=True)
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.wait(HEARTBEAT_S):
@@ -175,8 +181,8 @@ class Worker:
         coll = self.store.db["executions"]
         oid_ = ex["_id"]
         events = EventLog(self.events_coll, eid, ws)
-        self._current = eid
         reason = "finished"
+        login_file = self._login_file("exec", eid)
         counts: dict[str, int] = {}
         status_of: dict[str, str] = {}
         try:
@@ -231,7 +237,7 @@ class Worker:
                 agent_model=os.getenv("EXEC_AGENT_MODEL") or getattr(getattr(llm, "settings", None), "light_model", None),
                 judge_model=os.getenv("EXEC_JUDGE_MODEL") or getattr(getattr(llm, "settings", None), "main_model", None),
                 rerecord=bool((ex.get("options") or {}).get("rerecord")), on_event=on_event, should_stop=should_stop,
-                live_prefix=f"exec-{eid}",
+                live_prefix=f"exec-{eid}", session_file=login_file,
             )
             ExecStore(self.store.db, ws).ensure_indexes()
             results = run_cases(cases, ctx, execution_id=eid, workers=int((ex.get("options") or {}).get("workers", 1)))
@@ -255,7 +261,7 @@ class Worker:
             events.emit("status", status=status, stopped_reason=reason)
             events.emit("done", status=status, stopped_reason=reason, counts=counts)
             self._settle("execution", oid_)
-            self._current = None
+            self._forget_login(login_file)
         return reason
 
     def claim(self) -> Optional[dict]:
@@ -269,25 +275,63 @@ class Worker:
         n = self.recover_orphans()
         print(f"[worker {self.worker_id}] ready" + (f" ({n} orphaned runs marked stopped)" if n else ""), flush=True)
         threading.Thread(target=self._heartbeat_loop, daemon=True).start()
+        print(f"[worker] runs up to {self.max_jobs} jobs at the same time (WORKER_JOBS)", flush=True)
         while not self._stop.is_set():
-            run = self.claim()
-            if run is None:
-                ex = self.claim_execution()
-                if ex is not None:
-                    print(f"[worker] execution {ex['_id']} started ({len(ex.get('case_uids') or [])} test cases)", flush=True)
-                    print(f"[worker] execution {ex['_id']} ended: {self.execute_tests(ex)}", flush=True)
-                    continue
+            with self._jobs_lock:
+                self._threads = [t for t in self._threads if t.is_alive()]
+                free = len(self._threads) < self.max_jobs
+            job = None
+            if free:
+                run = self.claim()
+                job = ("run", run) if run is not None else None
+                if job is None:
+                    ex = self.claim_execution()
+                    job = ("execution", ex) if ex is not None else None
+            if job is None:
                 self._stop.wait(self.poll_s)
                 continue
-            print(f"[worker] run {run['_id']} started ({run.get('start_url')})", flush=True)
-            reason = self.execute(run)
-            print(f"[worker] run {run['_id']} ended: {reason}", flush=True)
+            t = threading.Thread(target=self._run_job, args=job, daemon=True, name=f"job-{job[1]['_id']}")
+            with self._jobs_lock:
+                self._threads.append(t)
+            t.start()
+        for t in list(self._threads):   # shutting down: let the jobs finish their current page or test
+            t.join()
+
+    def _run_job(self, kind: str, doc: dict) -> None:
+        jid = str(doc["_id"])
+        with self._jobs_lock:
+            self._active.add(jid)
+        try:
+            if kind == "execution":
+                print(f"[worker] execution {jid} started ({len(doc.get('case_uids') or [])} test cases)", flush=True)
+                print(f"[worker] execution {jid} ended: {self.execute_tests(doc)}", flush=True)
+            else:
+                print(f"[worker] run {jid} started ({doc.get('start_url')})", flush=True)
+                print(f"[worker] run {jid} ended: {self.execute(doc)}", flush=True)
+        except Exception as exc:   # noqa: BLE001 - execute/execute_tests already record their own errors
+            print(f"[worker] {kind} {jid} failed: {type(exc).__name__}: {exc}", flush=True)
+        finally:
+            with self._jobs_lock:
+                self._active.discard(jid)
+
+    def _login_file(self, kind: str, job_id: str) -> Path:
+        """Each job keeps its own login: two users testing the same site never share a session."""
+        folder = self.data_dir / "sessions" / "jobs"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder / f"{kind}-{job_id}.json"
+
+    @staticmethod
+    def _forget_login(path: Path) -> None:
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
     def shutdown(self) -> None:
         """Stop taking new runs; a run in progress is asked to stop after its current page."""
         self._stop.set()
-        if self._current:
-            self.store.runs.update_one({"_id": ObjectId(self._current), "status": {"$in": ACTIVE}},
+        for jid in list(self._active):
+            self.store.runs.update_one({"_id": ObjectId(jid), "status": {"$in": ACTIVE}},
                                        {"$set": {"control.stop": True, "status": "stopping"}})
 
     # ------------------------------------------------------------ one run
@@ -298,9 +342,9 @@ class Worker:
     def execute(self, run: dict) -> str:
         run_id = str(run["_id"])
         ws = run.get("workspace_id") or "default"
-        self._current = run_id
         rstore = RunBoundStore(run_id, ws, settings=self.store.settings)
         events = EventLog(self.events_coll, run_id, ws)
+        login_file = self._login_file("run", run_id)
         events.emit("status", status="running", stopped_reason=None)
         oid = ObjectId(run_id)
         limits, options = run.get("limits") or {}, run.get("options") or {}
@@ -345,6 +389,7 @@ class Worker:
                 headless=self.headless, click_discovery=bool(options.get("click_discovery", True)),
                 use_vision=bool(options.get("use_vision", True)),
                 max_public_pages=int(limits.get("max_public", 8)) if options.get("explore_public_pages", True) else 0,
+                session_file=login_file,
             )
             if self.llm_factory:
                 llm = self.llm_factory()
@@ -386,7 +431,7 @@ class Worker:
             events.emit("status", status=status, stopped_reason=reason)
             events.emit("done", status=status, stopped_reason=reason)
             self._settle("run", oid)
-            self._current = None
+            self._forget_login(login_file)
             rstore.close()
         return reason
 

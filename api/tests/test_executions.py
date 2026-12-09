@@ -82,7 +82,8 @@ def test_execution_end_to_end(te_chromium, shop, env, client, store, new_run):
     assert img.status_code == 200 and img.headers["content-type"] == "image/jpeg"
     assert client.get(shop_res["trace"]).headers["content-type"] == "application/zip"
     assert client.get(f"/api/executions/{ex['id']}/files/{shop_res['case_uid']}/..%2F..%2Fsecret").status_code == 404
-    assert client.get(f"/api/live/exec-{ex['id']}-0/frame.jpg").status_code == 200   # the live picture existed
+    # the browsers are idle now: their last pictures are removed, so no slot shows a test that already ended
+    assert client.get(f"/api/live/exec-{ex['id']}-0/frame.jpg").status_code == 404
 
     types = [e["type"] for e in _exec_events(client, ex["id"])]
     assert types.count("case_started") == 2 and types.count("case_done") == 2 and types[-1] == "done"

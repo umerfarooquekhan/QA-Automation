@@ -155,7 +155,8 @@ class _Browser:
             return
         if not ctx.credentials:
             raise CannotRun("this test needs a logged-in user, but no test account was given")
-        res = login(s, ctx.login_url or s.page.url, ctx.credentials, ctx.gate or PollingHumanGate(timeout_s=300))
+        res = login(s, ctx.login_url or s.page.url, ctx.credentials, ctx.gate or PollingHumanGate(timeout_s=300),
+                    state_file=ctx.session_file)
         if not res.success:
             raise CannotRun(f"login failed: {res.reason}")
         if res.session_file:
@@ -448,7 +449,8 @@ def warm_up_login(cases: list[ExecCase], ctx: ExecContext) -> Optional[str]:
             if ctx.live_prefix:
                 from api.services.live import Screencast
                 cast = Screencast(s.page, f"{ctx.live_prefix}-0").start()
-            res = login(s, url, ctx.credentials, ctx.gate or PollingHumanGate(timeout_s=300))
+            res = login(s, url, ctx.credentials, ctx.gate or PollingHumanGate(timeout_s=300),
+                        state_file=ctx.session_file)
             if cast:
                 cast.stop()
             if not res.success:

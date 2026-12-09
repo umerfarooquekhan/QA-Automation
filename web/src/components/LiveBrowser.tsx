@@ -53,6 +53,13 @@ function useLiveFrame(liveKey: string, active: boolean): string | null {
               if (old) setTimeout(() => URL.revokeObjectURL(old), 2000);
               return url;
             });
+          } else if (r.status === 404) {
+            // the browser of this slot moved on to another test (or is idle): never keep showing the old page
+            etag = "";
+            setFrame((old) => {
+              if (old) setTimeout(() => URL.revokeObjectURL(old), 2000);
+              return null;
+            });
           }
         } catch {
           if (stop) return;

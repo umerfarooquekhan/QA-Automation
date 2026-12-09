@@ -72,6 +72,7 @@ MAX_LOGIN_REDIRECTS = 3
 class CrawlConfig:
     start_url: str
     credentials: Optional[Credentials] = None
+    session_file: Optional[Path] = None      # where this run keeps its login (one per run in the web app)
     max_pages: int = 30
     max_depth: int = 3
     business_context: str = ""
@@ -471,7 +472,7 @@ class _Crawl:
 
     def do_login(self, bs: BrowserSession, login_url: str) -> bool:
         self.info("Logging in ...")
-        res = login(bs, login_url, self.cfg.credentials, self.gate)
+        res = login(bs, login_url, self.cfg.credentials, self.gate, state_file=self.cfg.session_file)
         self.handoffs.extend(res.handoffs)
         if not res.success:
             self.info(f"Login failed: {res.reason}")

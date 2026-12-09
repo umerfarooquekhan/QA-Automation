@@ -75,9 +75,18 @@ class Screencast:
         self.frames = 0
         self._path = frame_path(key)
 
+    def _clear(self) -> None:
+        """Remove the last picture of this slot, so a new test never shows the page of the test before it."""
+        for p in (self._path, meta_path(self.key)):
+            try:
+                p.unlink()
+            except OSError:          # missing, or being read right now (Windows): a new frame replaces it soon
+                pass
+
     def start(self) -> "Screencast":
         try:
             LIVE_DIR.mkdir(parents=True, exist_ok=True)
+            self._clear()
             self.cdp = self.page.context.new_cdp_session(self.page)
             self.cdp.on("Page.screencastFrame", self._on_frame)
             self.cdp.send("Page.startScreencast", {"format": "jpeg", "quality": self.quality,
@@ -120,6 +129,7 @@ class Screencast:
         except Exception:
             pass
         self.cdp = None
+        self._clear()                # the slot is idle now: show no picture rather than an old one
 
 
 def apply_inputs(page: Any, coll: Any, key: str, *, limit: int = 50) -> int:
