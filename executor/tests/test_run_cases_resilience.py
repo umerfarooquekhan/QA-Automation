@@ -41,6 +41,10 @@ def test_every_test_gets_a_result_even_when_some_crash(monkeypatch, workers):
     assert any("unexpected error RuntimeError" in str(e.get("message")) for e in logs)
 
 
+class WorkerKilled(BaseException):
+    pass
+
+
 class FlakyStore:
     """A database that sometimes fails: every 5th save raises once (then works when tried again)."""
     def __init__(self):
@@ -63,7 +67,7 @@ def test_database_hiccups_and_a_dying_worker_do_not_lose_tests(monkeypatch, work
     def fake_run_case(case, ctx, *, execution_id, browser):
         if case.id == "TC_007" and case.id not in died:
             died.add(case.id)
-            raise SystemExit("worker thread killed")       # not an Exception: ends the whole worker
+            raise WorkerKilled("worker thread killed")     # not an Exception: ends the whole worker
         return CaseResult(case_uid=case.uid, case_id=case.id, title=case.title, expected=case.expected,
                           status="passed", mode="replay")
 

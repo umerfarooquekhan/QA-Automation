@@ -178,6 +178,7 @@ class Worker:
         self._current = eid
         reason = "finished"
         counts: dict[str, int] = {}
+        status_of: dict[str, str] = {}
         try:
             run = self.store.runs.find_one({"_id": ObjectId(ex["run_id"])}) or {}
             uids = ex.get("case_uids") or []
@@ -208,7 +209,10 @@ class Worker:
                     coll.update_one({"_id": oid_}, {"$set": {f"current.{e['slot']}": e["case_id"]}})
                     events.emit("case_started", **{k: e[k] for k in ("index", "total", "case_id", "title", "slot")})
                 elif t == "case_done":
-                    counts[e["status"]] = counts.get(e["status"], 0) + 1
+                    status_of[e["case_id"]] = e["status"]        # by test: a retried event never counts twice
+                    counts.clear()
+                    for st in status_of.values():
+                        counts[st] = counts.get(st, 0) + 1
                     coll.update_one({"_id": oid_}, {"$set": {"counts": counts, f"current.{e['slot']}": None}})
                     events.emit("case_done", **{k: e.get(k) for k in ("index", "total", "case_id", "status", "mode",
                                                                        "reason", "duration_s", "llm_calls", "slot")})

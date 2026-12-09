@@ -12,28 +12,43 @@ SSE stream can resume after a reconnect with Last-Event-ID. Types:
 """
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
 from pymongo import ASCENDING, DESCENDING
 from pymongo.collection import Collection
+from pymongo.errors import DuplicateKeyError
 
 TERMINAL_EVENT = "done"
 
 
 class EventLog:
-    """Writer for one run (used by the worker, single-threaded)."""
+    """Writer for one run. Safe when several test workers emit at once, and when the API writes to the same run
+    from another process (stop, human action): seq is unique per run, so a taken number is re-read and retried."""
 
     def __init__(self, coll: Collection, run_id: str, workspace_id: str) -> None:
         self.coll, self.run_id, self.workspace_id = coll, run_id, workspace_id
-        last = coll.find_one({"run_id": run_id}, {"seq": 1}, sort=[("seq", DESCENDING)])
-        self.seq = last["seq"] if last else 0
+        self._lock = threading.Lock()
+        self.seq = self._last()
+
+    def _last(self) -> int:
+        last = self.coll.find_one({"run_id": self.run_id}, {"seq": 1}, sort=[("seq", DESCENDING)])
+        return last["seq"] if last else 0
 
     def emit(self, type_: str, **data: Any) -> int:
-        self.seq += 1
-        self.coll.insert_one({"run_id": self.run_id, "seq": self.seq, "ts": datetime.now(timezone.utc),
-                              "type": type_, "data": data, "workspace_id": self.workspace_id})
-        return self.seq
+        with self._lock:
+            for attempt in range(5):
+                self.seq += 1
+                try:
+                    self.coll.insert_one({"run_id": self.run_id, "seq": self.seq, "ts": datetime.now(timezone.utc),
+                                          "type": type_, "data": data, "workspace_id": self.workspace_id})
+                    return self.seq
+                except DuplicateKeyError:
+                    if attempt == 4:
+                        raise
+                    self.seq = max(self.seq, self._last())   # another writer took this number: continue after it
+            return self.seq
 
 
 def ensure_event_indexes(coll: Collection) -> None:

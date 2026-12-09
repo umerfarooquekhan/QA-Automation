@@ -460,9 +460,6 @@ def run_cases(cases: list[ExecCase], ctx: ExecContext, *, execution_id: str = "l
     context (separate cookies/storage, like a new incognito window) - so tests stay isolated but start fast."""
     from playwright.sync_api import sync_playwright
 
-    problem = warm_up_login(cases, ctx)
-    if problem:
-        ctx.on_event({"type": "log", "message": f"Login before the tests: {problem}"})
     lock = threading.Lock()
     queue = list(enumerate(cases, 1))
     results: dict[int, CaseResult] = {}
@@ -486,6 +483,10 @@ def run_cases(cases: list[ExecCase], ctx: ExecContext, *, execution_id: str = "l
                     note(f"Could not {what}: {type(exc).__name__}: {str(exc)[:160]}")
                     return None
                 time.sleep(1 + attempt * 2)
+
+    problem = warm_up_login(cases, ctx)
+    if problem:
+        note(f"Login before the tests: {problem}")
 
     def stopping() -> bool:
         try:
@@ -532,6 +533,8 @@ def run_cases(cases: list[ExecCase], ctx: ExecContext, *, execution_id: str = "l
             with lock:
                 if slot in inflight:
                     queue.insert(0, inflight.pop(slot))
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)) and threading.current_thread() is threading.main_thread():
+                raise                                     # Ctrl+C / shutdown of the worker process: really stop
         finally:
             for close in ((browser.close if browser is not None else None), (pw.stop if pw is not None else None)):
                 try:
