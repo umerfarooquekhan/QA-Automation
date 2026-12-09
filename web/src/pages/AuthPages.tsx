@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Check, Eye, EyeOff, Lock, Mail, TriangleAlert, User } from "lucide-react";
-import { useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from "react";
+import { ArrowRight, Camera, Check, Eye, EyeOff, Lock, Mail, ShieldCheck, TriangleAlert, User, UserRoundCheck } from "lucide-react";
+import { useEffect, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
 import { ApiError, api } from "@/lib/api";
 import { useMe } from "@/lib/auth";
@@ -26,15 +26,115 @@ function Logo({ dark = false }: { dark?: boolean }) {
   );
 }
 
-const PROMISES: [string, string][] = [
-  ["Test cases from your real pages,", "not a template."],
-  ["Re-run in one click", "after every release."],
-  ["Safe on staging:", "never deletes, buys or logs out."],
+const EXAMPLE_PAGES: [string, number][] = [
+  ["/login", 9],
+  ["/dashboard", 4],
+  ["/admin/users", 7],
+  ["/leave/list", 3],
+  ["/recruitment/candidates", 7],
+];
+const STEP_MS = 1400;
+const HOLD_STEPS = 3; // the finished run stays on screen a little longer before it starts again
+
+/** Which page the example run is on: 0..n-1 = reading that page, n = finished. Still for people who prefer less motion. */
+function useExampleStep(n: number) {
+  const [tick, setTick] = useState(() => (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? n : 0));
+  useEffect(() => {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const t = window.setInterval(() => setTick((x) => (x + 1) % (n + 1 + HOLD_STEPS)), STEP_MS);
+    return () => window.clearInterval(t);
+  }, [n]);
+  return Math.min(tick, n);
+}
+
+/** An example run that plays in a loop: what the agent does, shown instead of told. */
+function ExampleRun() {
+  const n = EXAMPLE_PAGES.length;
+  const step = useExampleStep(n);
+  const finished = step >= n;
+  const written = EXAMPLE_PAGES.slice(0, step).reduce((sum, [, c]) => sum + c, 0);
+  return (
+    <div className="w-full max-w-[480px] overflow-hidden rounded-2xl border border-side-line bg-side-card shadow-[0_30px_80px_rgba(0,0,0,0.45)]" aria-hidden="true">
+      <div className="flex items-center gap-3 border-b border-side-line px-4 py-3">
+        <div className="flex gap-1.5">
+          <span className="size-2.5 rounded-full bg-side-badge-line" />
+          <span className="size-2.5 rounded-full bg-side-badge-line" />
+          <span className="size-2.5 rounded-full bg-side-badge-line" />
+        </div>
+        <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md bg-side-active px-2.5 py-1 font-mono text-[11.5px] text-side-muted">
+          <Lock className="size-3 shrink-0" strokeWidth={2} />
+          <span className="truncate">staging.yourapp.com</span>
+        </div>
+        <span className="shrink-0 rounded-full border border-side-badge-line px-2 py-0.5 text-[10px] font-semibold tracking-[0.08em] text-side-muted uppercase">Example</span>
+      </div>
+
+      <div className="px-5 pt-4 pb-5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className={cn("size-2 shrink-0 rounded-full bg-[#7ce3a8]", !finished && "animate-pulse-dot")} />
+            <span className="text-[13px] font-semibold text-white">{finished ? "Exploration finished" : "Exploring pages"}</span>
+          </div>
+          <span className="font-mono text-xs text-side-muted tabular-nums">{Math.min(step + (finished ? 0 : 1), n)} / {n} pages</span>
+        </div>
+        <div className="mt-3 h-1 overflow-hidden rounded-full bg-side-active">
+          <div className="h-full rounded-full bg-[#7ce3a8] transition-[width] duration-700 ease-out" style={{ width: `${Math.max(4, (step / n) * 100)}%` }} />
+        </div>
+
+        <ul className="m-0 mt-4 flex list-none flex-col gap-1.5 p-0">
+          {EXAMPLE_PAGES.map(([path, cases], i) => {
+            const done = i < step;
+            const active = i === step;
+            return (
+              <li
+                key={path}
+                className={cn(
+                  "flex items-center gap-3 rounded-[10px] px-3 py-2.5 transition-colors duration-500",
+                  active ? "bg-side-active" : "bg-transparent",
+                )}
+              >
+                <span className="relative flex size-5 shrink-0 items-center justify-center">
+                  {done ? (
+                    <span className="flex size-5 items-center justify-center rounded-full bg-[#7ce3a8] animate-[rise_0.35s_ease-out_both]">
+                      <Check className="size-3 text-[#0b0b0a]" strokeWidth={3} />
+                    </span>
+                  ) : active ? (
+                    <span className="size-4 rounded-full border-2 border-side-badge-line border-t-[#7ce3a8] animate-spin" />
+                  ) : (
+                    <span className="size-4 rounded-full border border-dashed border-side-badge-line" />
+                  )}
+                </span>
+                <span className={cn("min-w-0 flex-1 truncate font-mono text-[12.5px] transition-colors duration-500", done || active ? "text-side-text" : "text-side-muted/60")}>{path}</span>
+                <span className={cn("shrink-0 text-xs tabular-nums transition-colors duration-500", done ? "text-side-soft" : "text-side-muted/60")}>
+                  {done ? `${cases} test cases` : active ? "Reading page" : "Queued"}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="mt-4 flex items-center justify-between gap-3 border-t border-side-line pt-3.5 text-xs">
+          <span className="text-side-soft">
+            <span className="font-semibold text-white tabular-nums">{written}</span> test cases written
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-side-muted">
+            <ShieldCheck className="size-3.5 text-[#7ce3a8]" strokeWidth={2} />
+            0 changes made to your data
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const PROMISES: [typeof ShieldCheck, string][] = [
+  [ShieldCheck, "Never deletes, buys or logs out on your site"],
+  [UserRoundCheck, "Pauses for OTP and captcha, you finish them live"],
+  [Camera, "Proof for every result: checks, screenshots, video"],
 ];
 
 function BrandPanel({ title, text }: { title: string; text: string }) {
   return (
-    <aside className="on-dark relative hidden flex-col justify-between gap-10 overflow-hidden bg-side px-12 py-10 text-white lg:flex xl:px-16">
+    <aside className="on-dark relative hidden flex-col justify-between overflow-hidden bg-side px-12 py-10 text-white lg:flex xl:px-16">
       <div
         className="pointer-events-none absolute inset-0 opacity-[0.35]"
         style={{ backgroundImage: "radial-gradient(rgb(255 255 255 / 0.09) 1px, transparent 1px)", backgroundSize: "22px 22px" }}
@@ -43,22 +143,21 @@ function BrandPanel({ title, text }: { title: string; text: string }) {
       <div className="relative">
         <Logo dark />
       </div>
-      <div className="relative flex max-w-[560px] flex-col gap-5 animate-rise">
-        <span className="text-xs font-semibold tracking-[0.1em] text-[#7ce3a8] uppercase">AI QA for web apps</span>
-        <h2 className="m-0 font-display text-[52px] leading-[1.05] font-bold tracking-[-0.03em] whitespace-pre-line">{title}</h2>
-        <p className="m-0 text-[17px] leading-relaxed text-side-soft">{text}</p>
-        <ul className="m-0 mt-3 flex list-none flex-col gap-3.5 p-0">
-          {PROMISES.map(([strong, rest]) => (
-            <li key={strong} className="flex items-start gap-3 text-[15px] leading-normal text-side-text">
-              <Check className="mt-0.5 size-5 shrink-0 text-[#7ce3a8]" strokeWidth={2} aria-hidden="true" />
-              <span>
-                <span className="font-semibold text-white">{strong}</span> {rest}
-              </span>
-            </li>
-          ))}
-        </ul>
+      <div className="relative flex flex-col gap-9 py-10">
+        <div className="animate-rise">
+          <h2 className="m-0 max-w-[480px] font-display text-[44px] leading-[1.06] font-bold tracking-[-0.03em] whitespace-pre-line">{title}</h2>
+          <p className="m-0 mt-4 max-w-[440px] text-[17px] leading-relaxed text-side-text">{text}</p>
+        </div>
+        <ExampleRun />
       </div>
-      <p className="relative m-0 text-[13px] text-side-muted">Your runs, test plans and reports stay saved in your workspace.</p>
+      <ul className="relative m-0 flex list-none flex-col gap-3 p-0">
+        {PROMISES.map(([Icon, t]) => (
+          <li key={t} className="flex items-center gap-3 text-sm text-side-soft">
+            <Icon className="size-4 shrink-0 text-[#7ce3a8]" strokeWidth={1.8} aria-hidden="true" />
+            {t}
+          </li>
+        ))}
+      </ul>
     </aside>
   );
 }
