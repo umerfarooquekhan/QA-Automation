@@ -187,9 +187,24 @@ def page_unchanged(before: PageState, final: PageState) -> bool:
             and len(final.new_tabs) == len(before.new_tabs) and len(final.downloads) == len(before.downloads))
 
 
+# Words in an expected result that make something DISAPPEARING part of the outcome: then a "not visible" check is
+# the outcome itself and is never set aside.
+GONE_RE = re.compile(r"\b(disappear\w*|remov\w*|hidden|hides?|no longer|clos(e|es|ed)|gone|vanish\w*|dismiss\w*|"
+                     r"not (be )?(shown|visible|displayed)|cleared)\b", re.I)
+_ABSENCE = {"element_not_visible", "text_not_visible"}
+# A property of the field the test typed into (masked password, a max length, enabled) holds before and after
+# typing: for a test that only types, such a check on that same field is the proof itself.
+_FIELD_PROPERTY = {"element_type_equals", "element_enabled", "element_disabled"}
+
+
 def guard(assertions: list[Assertion], *, final: PageState, before_trigger: Optional[PageState],
-          start_url: str, did_actions: bool, expects_no_change: bool = False) -> tuple[bool, list[str], list[AssertionResult]]:
-    """True only if the assertions PROVE the outcome. Returns (proven, problems, results on the final page)."""
+          start_url: str, did_actions: bool, expects_no_change: bool = False,
+          expected: str = "", typed_into: Optional[list[dict]] = None,
+          only_typed: bool = False) -> tuple[bool, list[str], list[AssertionResult]]:
+    """True only if the assertions PROVE the outcome. Returns (proven, problems, results on the final page).
+
+    expected / typed_into / only_typed are optional context (the expected result, the locators of the fields the
+    test typed into, and whether typing was its only action). Without them the rules are as strict as before."""
     problems: list[str] = []
     if not assertions:
         return False, ["no check was proposed"], []
@@ -200,6 +215,20 @@ def guard(assertions: list[Assertion], *, final: PageState, before_trigger: Opti
         if msg:
             problems.append(msg)
     results = run_all(assertions, final, start_url=start_url)
+
+    def changed(a: Assertion) -> bool:
+        return did_actions and before_trigger is not None and _changed(a, before_trigger, final, start_url)
+
+    # An extra "X is not visible" check that is untrue on the final page while the other checks are true AND changed
+    # because of the action: the AI described one detail wrongly (e.g. "the 'Add to cart' button is gone" on a page
+    # with six of them). Set it aside instead of failing a proven outcome - unless disappearing IS the outcome.
+    if expected and not GONE_RE.search(expected):
+        keep = [r for r in results if r.passed or r.assertion.type not in _ABSENCE]
+        if len(keep) < len(results) and keep and all(r.passed for r in keep) \
+                and any(changed(r.assertion) for r in keep):
+            assertions = [r.assertion for r in keep]
+            results = keep
+
     for r in results:
         if not r.passed:
             problems.append(f"'{r.assertion.describe()}' is not true on the page ({r.actual})")
@@ -207,6 +236,8 @@ def guard(assertions: list[Assertion], *, final: PageState, before_trigger: Opti
         outcome = [a for a in assertions if _changed(a, before_trigger, final, start_url)]
         if not outcome and expects_no_change and page_unchanged(before_trigger, final):
             outcome = ["the expected result says the page stays the same, and nothing on it changed"]
+        if not outcome and only_typed and typed_into:
+            outcome = [a for a in assertions if a.type in _FIELD_PROPERTY and a.locator in typed_into]
         if not outcome:
             problems.append("none of the checks changed because of the action: they were already true before it, "
                             "so they do not prove the expected result")

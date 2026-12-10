@@ -290,7 +290,10 @@ def _record(case: ExecCase, ctx: ExecContext, execution_id: str, *, mode: str = 
         did_actions = any(s.action != "navigate" for s in outcome.steps)
         proven, problems, results = guard(verdict.assertions, final=outcome.final, before_trigger=outcome.before_last,
                                           start_url=start_url, did_actions=did_actions,
-                                          expects_no_change=bool(NO_CHANGE_RE.search(case.expected or "")))
+                                          expects_no_change=bool(NO_CHANGE_RE.search(case.expected or "")),
+                                          expected=case.expected or "",
+                                          typed_into=[st.locator for st in outcome.steps if st.action == "fill" and st.locator],
+                                          only_typed=all(st.action in ("navigate", "fill") for st in outcome.steps))
         res.assertions = results
         observed = _summary(outcome.before_last, outcome.final)
         res.actual = verdict.actual or observed

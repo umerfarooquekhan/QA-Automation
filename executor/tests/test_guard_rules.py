@@ -132,3 +132,64 @@ def test_agent_waits_for_suggestions_and_options_are_visible(browser):
         assert any(e.get("role") == "option" and e.get("name") == "Peter Mac Anderson" for e in after.elements)
     finally:
         s.close()
+
+
+# --- added after a run on a shop where correct behaviour came out "not confirmed" -----------------------------
+
+ADDED = "The product is added to the cart and the cart icon updates to show 1 item."
+
+
+def _shop(before_cart: bool):
+    return st("Products\nAdd to cart\nAdd to cart\n" + ("cart 1\nRemove" if before_cart else "cart 0"))
+
+
+def test_a_wrong_extra_not_visible_check_does_not_hide_a_proven_outcome():
+    checks = [Assertion(type="text_visible", value="cart 1"),
+              Assertion(type="text_not_visible", value="Add to cart")]   # untrue: five other products keep theirs
+    before, after = _shop(False), _shop(True)
+    ok, problems, results = guard(checks, final=after, before_trigger=before, start_url=before.url, did_actions=True,
+                                  expected=ADDED)
+    assert ok, problems
+    assert [r.assertion.value for r in results] == ["cart 1"]       # the untrue check is not kept (nor replayed)
+
+
+def test_not_visible_check_stays_when_disappearing_is_the_outcome():
+    checks = [Assertion(type="text_visible", value="cart 1"),
+              Assertion(type="text_not_visible", value="Add to cart")]
+    before, after = _shop(False), _shop(True)
+    ok, _, _ = guard(checks, final=after, before_trigger=before, start_url=before.url, did_actions=True,
+                     expected="The 'Add to cart' button disappears and the cart shows 1 item.")
+    assert not ok
+
+
+def test_untrue_not_visible_check_alone_never_passes():
+    checks = [Assertion(type="text_not_visible", value="Add to cart")]
+    before, after = _shop(False), _shop(True)
+    ok, _, _ = guard(checks, final=after, before_trigger=before, start_url=before.url, did_actions=True,
+                     expected=ADDED)
+    assert not ok
+
+
+PW = {"role": "textbox", "name": "Password"}
+
+
+def _login(value: str):
+    field = {"tag": "input", "type": "password", "name": "Password", "locator": PW, "value": value}
+    return st("Login\nUsername\nPassword", url="https://x.test/", elements=[field])
+
+
+def test_property_of_the_typed_field_proves_a_typing_only_test():
+    check = [Assertion(type="element_type_equals", value="password", locator=PW, element="password 'Password'")]
+    before, after = _login(""), _login("secret")
+    ok, problems, _ = guard(check, final=after, before_trigger=before, start_url=before.url, did_actions=True,
+                            expected="The Password field shows dots", typed_into=[PW], only_typed=True)
+    assert ok, problems
+    # the same check after a click (a real action) still has to show a change
+    ok, _, _ = guard(check, final=after, before_trigger=before, start_url=before.url, did_actions=True,
+                     expected="The Password field shows dots", typed_into=[PW], only_typed=False)
+    assert not ok
+    # and a property of ANOTHER field proves nothing
+    ok, _, _ = guard(check, final=after, before_trigger=before, start_url=before.url, did_actions=True,
+                     expected="The Password field shows dots", typed_into=[{"role": "textbox", "name": "Username"}],
+                     only_typed=True)
+    assert not ok
