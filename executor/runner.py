@@ -132,7 +132,9 @@ class _Browser:
             from api.services.live import Screencast
             self.cast = Screencast(self.session.page, f"{ctx.live_prefix}-{getattr(_slot, 'value', 0)}").start()
         try:
-            self.session.context.tracing.start(screenshots=True, snapshots=True)
+            # no screenshots in the trace: the video and the step pictures already show the screen, and a trace
+            # full of screenshots of a busy page grew to 30+ MB and took long to save after every test
+            self.session.context.tracing.start(screenshots=False, snapshots=True)
         except Exception:
             pass
         self.session.goto(case.start_url)

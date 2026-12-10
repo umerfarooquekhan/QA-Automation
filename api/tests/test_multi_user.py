@@ -74,3 +74,19 @@ def test_new_test_in_a_slot_never_shows_the_old_picture(tmp_path, monkeypatch):
 
     live.Screencast(FakePage(), key).start()      # the next test starts in this browser slot
     assert not live.frame_path(key).exists() and not live.meta_path(key).exists()
+
+
+def test_live_view_keeps_the_last_picture_of_a_page_that_stopped_changing(tmp_path, monkeypatch):
+    """Pictures are written at most 5 times a second, but the newest one always arrives in the end."""
+    monkeypatch.setattr(live, "LIVE_DIR", tmp_path)
+    key = f"exec-{ObjectId()}-1"
+    cast = live.Screencast(None, key)
+    cast.cdp = type("C", (), {"send": staticmethod(lambda *a, **k: None)})()
+    import base64
+    for i in range(10):                         # a burst of frames, as from an animation
+        cast._on_frame({"sessionId": 1, "data": base64.b64encode(f"frame {i}".encode()).decode()})
+    time.sleep(0.5)
+    assert live.frame_path(key).read_bytes() == b"frame 9"
+    cast._on_frame({"sessionId": 1, "data": base64.b64encode(b"final page").decode()})
+    cast.stop()                                 # the test ends right away: its final page is still shown
+    assert live.frame_path(key).read_bytes() == b"final page"

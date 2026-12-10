@@ -19,6 +19,7 @@ import base64
 import json
 import os
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -74,6 +75,12 @@ class Screencast:
         self.cdp = None
         self.frames = 0
         self._path = frame_path(key)
+        self._last_write = 0.0
+        self._lock = threading.Lock()
+        self._pending: Optional[tuple[bytes, dict]] = None
+        self._timer: Optional[threading.Timer] = None
+        self._stopped = False
+        self._url_cached = ""
 
     def _clear(self) -> None:
         """Remove the last picture of this slot, so a new test never shows the page of the test before it."""
@@ -102,14 +109,46 @@ class Screencast:
             pass
         try:
             data = base64.b64decode(params["data"])
+        except Exception:
+            return
+        self._url_cached = self._url()
+        # At most 5 pictures a second: the web app asks 4 times a second, and writing every frame of an animated
+        # page cost CPU the tests needed. A held-back picture is still written shortly after, so the last state
+        # of the page is never lost when it stops changing.
+        with self._lock:
+            self._pending = (data, params.get("metadata") or {})
+            wait = 0.2 - (time.monotonic() - self._last_write)
+            if wait > 0:
+                if self._timer is None:
+                    self._timer = threading.Timer(wait, self._flush)
+                    self._timer.daemon = True
+                    self._timer.start()
+                return
+        self._flush()
+
+    def _flush_now(self) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+        self._flush()
+
+    def _flush(self) -> None:
+        with self._lock:
+            self._timer = None
+            pending, self._pending = self._pending, None
+            if pending is None or self._stopped:
+                return
+            self._last_write = time.monotonic()
+        data, md = pending
+        try:
             tmp = self._path.with_suffix(".tmp")
             tmp.write_bytes(data)
             _replace(tmp, self._path)
             self.frames += 1
             if self.frames == 1 or self.frames % 20 == 0:
-                md = params.get("metadata") or {}
                 meta_path(self.key).write_text(json.dumps({
-                    "width": md.get("deviceWidth"), "height": md.get("deviceHeight"), "url": self._url(),
+                    "width": md.get("deviceWidth"), "height": md.get("deviceHeight"), "url": self._url_cached,
                     "updated": time.time()}))
         except Exception:
             pass
@@ -121,6 +160,15 @@ class Screencast:
             return ""
 
     def stop(self) -> None:
+        with self._lock:
+            pending = self._pending is not None
+        if pending:
+            self._flush_now()
+        with self._lock:
+            self._stopped = True
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
         if self.cdp is None:
             return
         try:
@@ -129,7 +177,8 @@ class Screencast:
         except Exception:
             pass
         self.cdp = None
-        self._clear()                # the slot is idle now: show no picture rather than an old one
+        # the last picture stays while the test saves its evidence: it is this test's final page (the label
+        # still names this test); the next test in this browser removes it when it starts
 
 
 def apply_inputs(page: Any, coll: Any, key: str, *, limit: int = 50) -> int:

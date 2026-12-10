@@ -70,7 +70,10 @@ class ExecSession(BrowserSession):
         opts = {"viewport": {"width": self.viewport[0], "height": self.viewport[1]}, "storage_state": self.storage_state}
         if self.video_dir:
             opts["record_video_dir"] = str(self.video_dir)
-            opts["record_video_size"] = {"width": self.viewport[0], "height": self.viewport[1]}
+            # a smaller video is enough to watch a test and is much cheaper to encode: at full size, with
+            # several browsers at once, saving the video took minutes after the test itself had ended
+            w = min(960, self.viewport[0])
+            opts["record_video_size"] = {"width": w, "height": round(w * self.viewport[1] / self.viewport[0])}
         self._context = self._browser.new_context(**opts)
         track(self._context)
         self._page = self._context.new_page()
