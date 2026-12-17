@@ -79,6 +79,7 @@ def get_pages(run_id: str, store: ApiStore = Depends(get_store)) -> list[PageOut
 @router.get("/{run_id}/export.csv")
 def export_csv(run_id: str, store: ApiStore = Depends(get_store)) -> Response:
     run = run_or_404(store, run_id)
-    body = cases_csv(store.list_test_cases(str(run["_id"])))
+    body = cases_csv(store.list_test_cases(str(run["_id"])), start_url=run.get("start_url"),
+                     username=run.get("username"))
     return Response(content=body.encode("utf-8"), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="test_cases_{run_id}.csv"'})
