@@ -3,11 +3,13 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, loadEnv, type Connect, type Plugin } from "vite";
 
-// The marketing page is plain HTML in public/landing/. Serve it at /landing in dev and preview
-// (a static host serves the folder's index.html by itself).
+// The marketing pages are plain HTML in public/landing/ and public/demo/. Serve them at /landing and /demo
+// in dev and preview (a static host serves the folder's index.html by itself).
 const landingRewrite: Connect.NextHandleFunction = (req, _res, next) => {
-  if (req.url === "/landing" || req.url === "/landing/" || req.url?.startsWith("/landing/?")) {
-    req.url = "/landing/index.html";
+  for (const page of ["/landing", "/demo"]) {
+    if (req.url === page || req.url === `${page}/` || req.url?.startsWith(`${page}/?`)) {
+      req.url = `${page}/index.html`;
+    }
   }
   next();
 };
