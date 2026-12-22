@@ -64,10 +64,10 @@ def _ctx(gate):
 def test_test_goes_on_after_a_person_solves_a_mid_test_code_step(browser):
     s = ExecSession(headless=True, browser=browser).start()
     try:
-        s.page.set_content("<h1>Cart</h1><button onclick='toCode()'>Place order</button><script>"
+        s.page.set_content("<h1>Cart</h1><button onclick='toCode()'>Go to payment step</button><script>"
                            f"function toCode(){{ document.body.innerHTML = {CODE_PAGE!r}; }}</script>")
-        case = ExecCase(uid="u1", id="TC_1", title="Place an order", start_url="http://shop.test/cart",
-                        how=["Click the 'Place order' button", "Click the 'Continue' button"], expected="The order is placed.")
+        case = ExecCase(uid="u1", id="TC_1", title="Go to the payment step", start_url="http://shop.test/cart",
+                        how=["Click the 'Go to payment step' button", "Click the 'Continue' button"], expected="The payment step opens.")
         gate = FakeGate()
         out = run_agent(s, case, Values("http://shop.test"), FakeLLM(), on_blocker=lambda b: ask_human(_ctx(gate), s.page, b))
         assert gate.calls == ["otp"]

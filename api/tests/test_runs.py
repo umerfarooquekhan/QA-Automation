@@ -128,7 +128,7 @@ def test_estimate_from_history(client, store, new_run):
 
 
 def test_overview_and_health(client, store, new_run):
-    assert client.get("/api/overview").json() == {"latest_run": None, "recent_runs": []}
+    assert client.get("/api/overview").json() == {"latest_run": None, "recent_runs": [], "latest_execution": None}
     run = new_run()
     fake_crawl(store, run["id"])
     ov = client.get("/api/overview").json()

@@ -10,7 +10,7 @@ from typing import Optional
 
 from playwright.sync_api import Browser, sync_playwright
 
-from core.browser import LAUNCH_ARGS, BrowserSession
+from core.browser import BrowserSession, launch_chromium
 from executor.state import track
 
 # A page is still loading while it shows a spinner / skeleton / busy region, or has almost no text yet.
@@ -36,8 +36,9 @@ _LOADING_JS = r"""
 
 class ExecSession(BrowserSession):
     def __init__(self, *, video_dir: Optional[Path] = None, idle_ms: int = 2500,
-                 browser: Optional[Browser] = None, **kw) -> None:
+                 browser: Optional[Browser] = None, never_click: Optional[list[str]] = None, **kw) -> None:
         super().__init__(**kw)
+        self.never_click = list(never_click or [])     # dialogs that name one of these are cancelled
         self.video_dir = video_dir
         self.idle_ms = idle_ms
         self.shared_browser = browser        # given: only a new context is opened (fast); closing keeps the browser
@@ -66,7 +67,7 @@ class ExecSession(BrowserSession):
             self._browser = self.shared_browser
         else:
             self._pw = sync_playwright().start()
-            self._browser = self._pw.chromium.launch(headless=self.headless, slow_mo=self.slow_mo_ms, args=LAUNCH_ARGS)
+            self._browser = launch_chromium(self._pw, headless=self.headless, slow_mo=self.slow_mo_ms)
         opts = {"viewport": {"width": self.viewport[0], "height": self.viewport[1]}, "storage_state": self.storage_state}
         if self.video_dir:
             opts["record_video_dir"] = str(self.video_dir)
@@ -75,9 +76,8 @@ class ExecSession(BrowserSession):
             w = min(960, self.viewport[0])
             opts["record_video_size"] = {"width": w, "height": round(w * self.viewport[1] / self.viewport[0])}
         self._context = self._browser.new_context(**opts)
-        track(self._context)
+        track(self._context, self.never_click)      # also answers alert / confirm dialogs (see executor/state.track)
         self._page = self._context.new_page()
-        self._page.on("dialog", lambda d: d.dismiss())   # same rule as Phase 1: alerts are cancelled
         return self
 
     def close(self) -> None:

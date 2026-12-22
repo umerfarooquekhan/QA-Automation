@@ -28,6 +28,7 @@ from api.services.live import apply_inputs, live_session_class
 from api.services.run_store import ApiStore
 from api.services.secrets import SecretBox, SecretKeyMissing
 from api.settings import load_api_settings
+from core import netguard
 from core.login import Credentials
 from explorer.crawler import CrawlConfig, crawl
 from explorer.fingerprint import route_template
@@ -89,6 +90,7 @@ class Worker:
                  data_dir: Optional[Path] = None, poll_s: float = 2.0, worker_id: Optional[str] = None,
                  gate_hook: Optional[Callable] = None, gate_requires_visible_browser: bool = True) -> None:
         self.settings = load_api_settings()
+        netguard.activate()     # every browser this worker opens refuses localhost / internal addresses
         self.store = store or ApiStore(workspace_id=self.settings.workspace_id)
         self.crawl_fn, self.generate_fn = crawl_fn, generate_fn
         self.llm_factory = llm_factory
@@ -108,6 +110,13 @@ class Worker:
         # several jobs (explorations and executions of any user) run at the same time, one thread each; one
         # user's long job no longer makes everybody else wait in the queue
         self.max_jobs = max(1, int(os.getenv("WORKER_JOBS", "3")))
+        # one workspace may not fill every slot while others wait (accounts on); a single local workspace may
+        cap = int(os.getenv("WORKER_JOBS_PER_WORKSPACE", "2"))
+        self.jobs_per_workspace = max(1, cap) if self.settings.auth_required else self.max_jobs
+        # no job runs for ever: past this, it stops after its current page / test (JOB_TIME_LIMIT_MINUTES)
+        self.job_time_limit_s = max(60.0, float(os.getenv("JOB_TIME_LIMIT_MINUTES", "180")) * 60)
+        self._last_recover = 0.0
+        self._last_cleanup = 0.0
         self._jobs_lock = threading.Lock()
         self._active: set[str] = set()
         self._threads: list[threading.Thread] = []
@@ -128,33 +137,62 @@ class Worker:
                 pass
 
     def recover_orphans(self) -> int:
-        """Runs left active by a worker that is gone (crash, Ctrl+C, reboot) are marked stopped."""
+        """Jobs left active by a worker that is gone (crash, kill, reboot) are marked stopped, their password is
+        deleted and their unused credits go back. Runs at start AND every 30 seconds while working: with more
+        than one worker, the jobs of a dead one are picked up by the others instead of staying "running" for
+        ever. A job of a worker that is alive (fresh heartbeat), or one this process is running, is never touched."""
         alive = {w["_id"] for w in self.workers.find({"last_seen": {"$gte": _now() - timedelta(seconds=STALE_AFTER_S)}})}
-        alive.discard(self.worker_id)   # a previous process with our id cannot still be running this run
+        alive.discard(self.worker_id)   # our own id only protects what this process really runs (self._active)
+        with self._jobs_lock:
+            mine = set(self._active)
         n = 0
-        for ex in self.store.db["executions"].find({"status": {"$in": ACTIVE}}):
-            if ex.get("worker_id") in alive:
-                continue
-            self.store.db["executions"].update_one({"_id": ex["_id"]}, {
-                "$set": {"status": "stopped", "stopped_reason": "worker_lost", "finished_at": _now()}, "$unset": {"human": ""}})
-            self.store.secrets.delete_many({"run_id": str(ex["_id"])})
-            EventLog(self.events_coll, str(ex["_id"]), ex.get("workspace_id", "default")).emit(
-                "done", status="stopped", stopped_reason="worker_lost")
-            self._settle("execution", ex["_id"])
-        for run in self.store.runs.find({"status": {"$in": ACTIVE}, "origin": "api"}):
-            if run.get("worker_id") in alive:
-                continue
-            run_id = str(run["_id"])
-            self.store.runs.update_one({"_id": run["_id"]}, {
-                "$set": {"status": "stopped", "stopped_reason": "worker_lost", "finished_at": _now()},
-                "$unset": {"human": ""}})
-            self.store.secrets.delete_many({"run_id": run_id})
-            ev = EventLog(self.events_coll, run_id, run.get("workspace_id", "default"))
-            ev.emit("log", message="The worker stopped while this run was active. Start a new run to continue.")
-            ev.emit("done", status="stopped", stopped_reason="worker_lost")
-            self._settle("run", run["_id"])
-            n += 1
+        for kind, coll, query in (("execution", self.store.db["executions"], {"status": {"$in": ACTIVE}}),
+                                  ("run", self.store.runs, {"status": {"$in": ACTIVE}, "origin": "api"})):
+            for doc in coll.find(query):
+                jid = str(doc["_id"])
+                if jid in mine or doc.get("worker_id") in alive:
+                    continue
+                done = coll.update_one({"_id": doc["_id"], "status": {"$in": ACTIVE}}, {
+                    "$set": {"status": "stopped", "stopped_reason": "worker_lost", "finished_at": _now()},
+                    "$unset": {"human": ""}})
+                if not done.modified_count:
+                    continue                      # another worker recovered it a moment ago
+                for step in (lambda: self.store.secrets.delete_many({"run_id": jid}),
+                             lambda: self._forget_login(self._login_file("exec" if kind == "execution" else "run", jid)),
+                             lambda: self._lost_events(kind, jid, doc.get("workspace_id", "default")),
+                             lambda: self._settle(kind, doc["_id"])):
+                    self._safely(step, f"clean up {kind} {jid}")
+                n += 1
         return n
+
+    def _lost_events(self, kind: str, jid: str, workspace_id: str) -> None:
+        ev = EventLog(self.events_coll, jid, workspace_id)
+        ev.emit("log", message="The worker stopped while this was active. " +
+                ("Run the tests again." if kind == "execution" else "Start a new run to continue."))
+        ev.emit("done", status="stopped", stopped_reason="worker_lost")
+
+    @staticmethod
+    def _safely(step: Callable[[], Any], what: str) -> None:
+        """One clean-up step. A failure is printed and the NEXT step still runs: a database hiccup while marking a
+        job finished must not also keep its password, its credits and its login file."""
+        try:
+            step()
+        except Exception as exc:      # noqa: BLE001
+            print(f"[worker] could not {what}: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+
+    def _job_guard(self, coll, oid_, started: float) -> Callable[[], Optional[str]]:
+        """Why this job has to stop now, or None: the user asked, it ran past the time limit, or another worker
+        declared it lost (our heartbeat was silent) - then it must not go on working for free."""
+        def why() -> Optional[str]:
+            d = coll.find_one({"_id": oid_}, {"control.stop": 1, "stopped_reason": 1, "status": 1}) or {}
+            if d.get("status") == "stopped" and d.get("stopped_reason") == "worker_lost":
+                return "worker_lost"
+            if (d.get("control") or {}).get("stop"):
+                return "stopped_by_user"
+            if time.monotonic() - started > self.job_time_limit_s:
+                return "time_limit"
+            return None
+        return why
 
     def _settle(self, kind: str, doc_id) -> None:
         """Give back the credits a finished job reserved but did not use (never fails the worker)."""
@@ -164,11 +202,41 @@ class Worker:
         except Exception as exc:
             print(f"[worker] could not settle credits of {kind} {doc_id}: {type(exc).__name__}: {exc}", flush=True)
 
-    def claim_execution(self) -> Optional[dict]:
-        return self.store.db["executions"].find_one_and_update(
-            {"status": "queued"},
-            {"$set": {"status": "running", "started_at": _now(), "worker_id": self.worker_id, "updated_at": _now()}},
+    def _busy_workspaces(self) -> list[str]:
+        """Workspaces that already have their share of jobs running (on any worker)."""
+        counts: dict[str, int] = {}
+        for coll in (self.store.runs, self.store.db["executions"]):
+            for d in coll.find({"status": {"$in": ACTIVE}}, {"workspace_id": 1}):
+                ws = d.get("workspace_id") or "default"
+                counts[ws] = counts.get(ws, 0) + 1
+        return [ws for ws, n in counts.items() if n >= self.jobs_per_workspace]
+
+    def _claim(self, coll, busy: Optional[list[str]] = None) -> Optional[dict]:
+        q: dict[str, Any] = {"status": "queued"}
+        if busy:
+            q["workspace_id"] = {"$nin": busy}
+        return coll.find_one_and_update(
+            q, {"$set": {"status": "running", "started_at": _now(), "worker_id": self.worker_id, "updated_at": _now()}},
             sort=[("created_at", 1)], return_document=ReturnDocument.AFTER)
+
+    def claim_execution(self, busy: Optional[list[str]] = None) -> Optional[dict]:
+        return self._claim(self.store.db["executions"], busy)
+
+    def claim_next(self) -> Optional[tuple[str, dict]]:
+        """The job that waited longest, of a workspace that still has a free share: explorations and test runs
+        in one line (before, a queued exploration always went first and test runs could wait for ever)."""
+        busy = self._busy_workspaces()
+        q: dict[str, Any] = {"status": "queued", **({"workspace_id": {"$nin": busy}} if busy else {})}
+        oldest = []
+        for kind, coll in (("run", self.store.runs), ("execution", self.store.db["executions"])):
+            d = coll.find_one(q, {"created_at": 1}, sort=[("created_at", 1)])
+            if d:
+                oldest.append((d.get("created_at") or _now(), kind))
+        for _, kind in sorted(oldest, key=lambda t: (t[0].replace(tzinfo=None), t[1])):
+            doc = self.claim(busy) if kind == "run" else self.claim_execution(busy)
+            if doc is not None:
+                return kind, doc
+        return None
 
     def execute_tests(self, ex: dict) -> str:
         """Run the test cases of one execution (Phase 2) with the executor."""
@@ -185,6 +253,7 @@ class Worker:
         login_file = self._login_file("exec", eid)
         counts: dict[str, int] = {}
         status_of: dict[str, str] = {}
+        stop_reason = self._job_guard(coll, oid_, time.monotonic())
         try:
             run = self.store.runs.find_one({"_id": ObjectId(ex["run_id"])}) or {}
             uids = ex.get("case_uids") or []
@@ -226,8 +295,7 @@ class Worker:
                     events.emit("log", message=str(e.get("message", ""))[:500])
 
             def should_stop() -> bool:
-                d = coll.find_one({"_id": oid_}, {"control.stop": 1}) or {}
-                return bool((d.get("control") or {}).get("stop"))
+                return stop_reason() is not None
 
             ctx = ExecContext(
                 values=Values(run.get("start_url") or "", username, password), llm=llm,
@@ -238,11 +306,15 @@ class Worker:
                 judge_model=os.getenv("EXEC_JUDGE_MODEL") or getattr(getattr(llm, "settings", None), "main_model", None),
                 rerecord=bool((ex.get("options") or {}).get("rerecord")), on_event=on_event, should_stop=should_stop,
                 live_prefix=f"exec-{eid}", session_file=login_file,
+                never_click=list(run.get("never_touch") or []),
             )
             ExecStore(self.store.db, ws).ensure_indexes()
             results = run_cases(cases, ctx, execution_id=eid, workers=int((ex.get("options") or {}).get("workers", 1)))
-            if should_stop():
-                reason = "stopped_by_user"
+            why = stop_reason()
+            if why:
+                reason = why                 # stopped_by_user | time_limit | worker_lost
+                if why == "time_limit":
+                    events.emit("log", message="This test run reached the time limit and was stopped. Run the rest again from the test plan.")
             elif len(results) < len(cases):
                 # never call a plan finished when some of its tests did not run
                 reason = f"incomplete: {len(cases) - len(results)} of {len(cases)} tests did not run"
@@ -255,20 +327,24 @@ class Worker:
             events.emit("log", message=reason)
         finally:
             status = "completed" if reason == "finished" else "stopped"
-            coll.update_one({"_id": oid_}, {"$set": {"status": status, "stopped_reason": reason, "finished_at": _now(),
-                                                     "counts": counts, "current": {}}, "$unset": {"human": ""}})
-            self.store.secrets.delete_many({"run_id": eid})
-            events.emit("status", status=status, stopped_reason=reason)
-            events.emit("done", status=status, stopped_reason=reason, counts=counts)
-            self._settle("execution", oid_)
-            self._forget_login(login_file)
+            # every step on its own: one that fails must not keep the password, the credits or the login file.
+            # A job another worker already declared lost keeps that verdict (and was settled there).
+            for what, step in (
+                ("mark the test run finished", lambda: coll.update_one(
+                    {"_id": oid_, "stopped_reason": {"$ne": "worker_lost"}},
+                    {"$set": {"status": status, "stopped_reason": reason, "finished_at": _now(),
+                              "counts": counts, "current": {}}, "$unset": {"human": ""}})),
+                ("delete the saved password", lambda: self.store.secrets.delete_many({"run_id": eid})),
+                ("report the end", lambda: events.emit("status", status=status, stopped_reason=reason)),
+                ("report the end", lambda: events.emit("done", status=status, stopped_reason=reason, counts=counts)),
+                ("return unused credits", lambda: self._settle("execution", oid_)),
+                ("remove the login file", lambda: self._forget_login(login_file)),
+            ):
+                self._safely(step, what)
         return reason
 
-    def claim(self) -> Optional[dict]:
-        return self.store.runs.find_one_and_update(
-            {"status": "queued"},
-            {"$set": {"status": "running", "started_at": _now(), "worker_id": self.worker_id, "updated_at": _now()}},
-            sort=[("created_at", 1)], return_document=ReturnDocument.AFTER)
+    def claim(self, busy: Optional[list[str]] = None) -> Optional[dict]:
+        return self._claim(self.store.runs, busy)
 
     def run_forever(self) -> None:
         self.heartbeat()
@@ -280,13 +356,8 @@ class Worker:
             with self._jobs_lock:
                 self._threads = [t for t in self._threads if t.is_alive()]
                 free = len(self._threads) < self.max_jobs
-            job = None
-            if free:
-                run = self.claim()
-                job = ("run", run) if run is not None else None
-                if job is None:
-                    ex = self.claim_execution()
-                    job = ("execution", ex) if ex is not None else None
+            self._housekeeping()
+            job = self.claim_next() if free else None
             if job is None:
                 self._stop.wait(self.poll_s)
                 continue
@@ -296,6 +367,25 @@ class Worker:
             t.start()
         for t in list(self._threads):   # shutting down: let the jobs finish their current page or test
             t.join()
+
+    def _housekeeping(self) -> None:
+        """Between jobs: recover what a dead worker left behind (every 30 s) and delete old evidence (hourly)."""
+        now = time.monotonic()
+        if now - self._last_recover >= STALE_AFTER_S:
+            self._last_recover = now
+            self._safely(self.recover_orphans, "recover orphaned jobs")
+        if now - self._last_cleanup >= 3600 or not self._last_cleanup:
+            self._last_cleanup = now
+            self._safely(self.cleanup_old_data, "clean up old data")
+
+    def cleanup_old_data(self) -> dict:
+        from api.services.retention import cleanup
+        with self._jobs_lock:
+            active = set(self._active)
+        out = cleanup(self.store.db, self.data_dir, keep_job_ids=active)
+        if any(out.values()):
+            print(f"[worker] clean-up: {out}", flush=True)
+        return out
 
     def _run_job(self, kind: str, doc: dict) -> None:
         jid = str(doc["_id"])
@@ -328,11 +418,14 @@ class Worker:
             pass
 
     def shutdown(self) -> None:
-        """Stop taking new runs; a run in progress is asked to stop after its current page."""
+        """Stop taking new jobs; every job in progress (exploration or test run) is asked to stop after its
+        current page / test. Before, a test run was never told, so a deploy waited for the whole plan or killed it."""
         self._stop.set()
         for jid in list(self._active):
-            self.store.runs.update_one({"_id": ObjectId(jid), "status": {"$in": ACTIVE}},
-                                       {"$set": {"control.stop": True, "status": "stopping"}})
+            for coll in (self.store.runs, self.store.db["executions"]):      # a job is an exploration OR a test run
+                self._safely(lambda c=coll: c.update_one({"_id": ObjectId(jid), "status": {"$in": ACTIVE}},
+                                                         {"$set": {"control.stop": True, "status": "stopping"}}),
+                             f"ask job {jid} to stop")
 
     # ------------------------------------------------------------ one run
     def _password(self, run_id: str) -> Optional[str]:
@@ -351,14 +444,18 @@ class Worker:
         llm = None
         stop_seen = False
 
+        stop_reason = self._job_guard(self.store.runs, oid, time.monotonic())
+
         def should_stop() -> bool:
             nonlocal stop_seen
-            doc = self.store.runs.find_one({"_id": oid}, {"control.stop": 1}) or {}
-            stop = bool((doc.get("control") or {}).get("stop"))
-            if stop and not stop_seen:
+            why = stop_reason()
+            if why and not stop_seen:
                 stop_seen = True
-                events.emit("log", message="Stop requested - finishing the current page and stopping.")
-            return stop
+                events.emit("log", message={
+                    "time_limit": "This run reached the time limit - finishing the current page and stopping.",
+                    "worker_lost": "This run was taken over as lost - stopping.",
+                }.get(why, "Stop requested - finishing the current page and stopping."))
+            return why is not None
 
         def flush_counters() -> dict:
             usage = getattr(llm, "usage", None)
@@ -382,7 +479,10 @@ class Worker:
         try:
             password = self._password(run_id)
             creds = Credentials(run["username"], password) if run.get("username") and password else None
+            live_key = f"run-{run_id}"
             cfg = CrawlConfig(
+                session_class=live_session_class(live_key),       # stream THIS run's browser to its own live view
+                never_click=list(run.get("never_touch") or []),   # enforced by the crawler, not only told to the AI
                 start_url=run["start_url"], credentials=creds,
                 max_pages=int(limits.get("max_pages", 30)), max_depth=int(limits.get("max_depth", 3)),
                 business_context=never_touch_context(run.get("business_context") or "", run.get("never_touch") or []),
@@ -396,7 +496,6 @@ class Worker:
             else:
                 from core.llm_client import LLMClient
                 llm = LLMClient()
-            live_key = f"run-{run_id}"
             gate = ApiHumanGate(self.store.runs, run_id, events, timeout_s=self.human_timeout_s,
                                 screenshot_path=self.data_dir / "runs" / run_id / "human_step.png",
                                 requires_visible_browser=False,
@@ -405,13 +504,7 @@ class Worker:
             kw: dict[str, Any] = {"llm": llm, "store": rstore, "gate": gate, "on_event": on_event, "should_stop": should_stop}
             if self.generate_fn:
                 kw["generate_fn"] = self.generate_fn
-            import explorer.crawler as crawler_mod
-            original = crawler_mod.BrowserSession
-            crawler_mod.BrowserSession = live_session_class(live_key)   # stream this run's browser to the web app
-            try:
-                summary = self.crawl_fn(cfg, **kw)
-            finally:
-                crawler_mod.BrowserSession = original
+            summary = self.crawl_fn(cfg, **kw)
             reason = summary.stopped_reason
         except SecretKeyMissing as exc:
             reason = "secret_unavailable"
@@ -420,19 +513,27 @@ class Worker:
             reason = f"error: {type(exc).__name__}: {str(exc)[:300]}"
             events.emit("log", message=reason)
         finally:
-            usage = flush_counters()
-            if should_stop():
-                reason = "stopped_by_user"
+            usage: dict = {}
+            try:
+                usage = flush_counters()
+                reason = stop_reason() or reason          # stopped_by_user | time_limit | worker_lost
+            except Exception as exc:      # noqa: BLE001 - the database is away: still do the clean-up below
+                print(f"[worker] run {run_id}: {type(exc).__name__} while finishing", flush=True)
             status = "completed" if reason in ("finished", "max_pages") else "stopped"
-            self.store.runs.update_one({"_id": oid}, {
-                "$set": {"status": status, "stopped_reason": reason, "finished_at": _now(), **usage},
-                "$unset": {"human": ""}})
-            self.store.secrets.delete_many({"run_id": run_id})   # the password is only kept while the run is active
-            events.emit("status", status=status, stopped_reason=reason)
-            events.emit("done", status=status, stopped_reason=reason)
-            self._settle("run", oid)
-            self._forget_login(login_file)
-            rstore.close()
+            for what, step in (
+                ("mark the run finished", lambda: self.store.runs.update_one(
+                    {"_id": oid, "stopped_reason": {"$ne": "worker_lost"}},
+                    {"$set": {"status": status, "stopped_reason": reason, "finished_at": _now(), **usage},
+                     "$unset": {"human": ""}})),
+                # the password is only kept while the run is active
+                ("delete the saved password", lambda: self.store.secrets.delete_many({"run_id": run_id})),
+                ("report the end", lambda: events.emit("status", status=status, stopped_reason=reason)),
+                ("report the end", lambda: events.emit("done", status=status, stopped_reason=reason)),
+                ("return unused credits", lambda: self._settle("run", oid)),
+                ("remove the login file", lambda: self._forget_login(login_file)),
+                ("close the run's database connection", rstore.close),
+            ):
+                self._safely(step, what)
         return reason
 
 

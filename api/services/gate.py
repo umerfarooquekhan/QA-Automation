@@ -29,6 +29,9 @@ from api.services.events import EventLog
 # whoever clicks. A real check passes within seconds of the click; one that keeps restarting does not.
 BOT_CHECK_RELOADS = 3          # the challenge page reloaded itself this often while we waited
 BOT_CHECK_GIVE_UP_S = 120      # or is still there after this long
+# Nobody is at the screen: after this many human steps in a row that ran into the timeout, the job stops asking.
+# Without it a plan of 100 tests on a site with a captcha waits 100 x 10 minutes and holds a worker slot all day.
+UNANSWERED_MAX = 2
 
 
 class ApiHumanGate(PollingHumanGate):
@@ -46,6 +49,8 @@ class ApiHumanGate(PollingHumanGate):
         self.blocked_hosts: set[str] = set()     # sites found to refuse automated browsers: never ask again
         self.last_result: Optional[str] = None
         self.bot_check_reloads, self.bot_check_give_up_s = BOT_CHECK_RELOADS, BOT_CHECK_GIVE_UP_S
+        self.unanswered = 0                      # human steps in a row that nobody answered in time
+        self.unanswered_max = UNANSWERED_MAX
 
     def _control(self) -> dict:
         doc = self.runs.find_one({"_id": ObjectId(self.run_id)}, {"control": 1}) or {}
@@ -67,6 +72,9 @@ class ApiHumanGate(PollingHumanGate):
         if blocker.kind == "cloudflare" and host in self.blocked_hosts:
             self.last_result = "blocked_by_site"           # already known: do not make a person try again
             return False
+        if self.unanswered >= self.unanswered_max:
+            self.last_result = "nobody_there"              # asked twice, nobody came: do not wait again
+            return False
         if not self._one_at_a_time.acquire(blocking=False):
             self._one_at_a_time.acquire()        # another test is being helped: wait for it to finish
             try:
@@ -76,7 +84,19 @@ class ApiHumanGate(PollingHumanGate):
             except Exception:
                 pass
         try:
-            return self._wait(page, blocker, check)
+            if self.unanswered >= self.unanswered_max:     # decided while this test waited for its turn
+                self.last_result = "nobody_there"
+                return False
+            ok = self._wait(page, blocker, check)
+            if self.last_result == "timeout":
+                self.unanswered += 1
+                if self.unanswered >= self.unanswered_max:
+                    self.events.emit("log", level="error", message=(
+                        f"Nobody answered the last {self.unanswered} human steps (captcha / code / bot check). "
+                        "The remaining ones are skipped without waiting. Run it again when someone can help in the live view."))
+            elif self.last_result in ("done", "continued", "skipped"):
+                self.unanswered = 0                        # somebody is there
+            return ok
         finally:
             self._one_at_a_time.release()
 

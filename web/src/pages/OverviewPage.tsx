@@ -8,12 +8,38 @@ import { Card, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 import { Pill, type Tone } from "@/components/ui/pill";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/states";
-import { api, type Run, type RunListItem } from "@/lib/api";
+import { api, type Execution, type Run, type RunListItem } from "@/lib/api";
 import { dayTime, isActive, runStatusView, shortId, SOURCES } from "@/lib/format";
 
-type Stage = { title: string; text: string; status: { label: string; tone: Tone }; state: "done" | "current" | "later" };
+type Stage = { title: string; text: string; status: { label: string; tone: Tone }; state: "done" | "current" | "later"; to?: string };
 
-function stages(run: Run | null): Stage[] {
+/** Steps 3 and 4 from the newest test run of the latest exploration (null = the plan was never run). */
+function runStages(ready: boolean, run: Run | null, ex: Execution | null): [Stage, Stage] {
+  const executeText = "Runs the plan on staging; every pass is proven on the real page.";
+  const reportText = "Pass / fail with evidence per test case.";
+  if (!ex || !run) {
+    return [
+      { title: "Execute", text: executeText, status: { label: ready ? "Ready to run" : "After exploring", tone: ready ? "info" : "neutral" }, state: ready ? "current" : "later", to: ready && run ? `/runs/${run.id}/cases` : undefined },
+      { title: "Report", text: reportText, status: { label: "After the first run", tone: "neutral" }, state: "later" },
+    ];
+  }
+  if (isActive(ex.status)) {
+    const label = ex.status === "queued" ? "Queued" : ex.status === "waiting_human" ? "Waiting for you" : `Running ${ex.done} of ${ex.total}`;
+    return [
+      { title: "Execute", text: executeText, status: { label, tone: ex.status === "waiting_human" ? "warn" : "info" }, state: "current", to: `/executions/${ex.id}` },
+      { title: "Report", text: reportText, status: { label: "When the run ends", tone: "neutral" }, state: "later" },
+    ];
+  }
+  const passed = ex.counts.passed ?? 0;
+  const allPassed = ex.done > 0 && passed === ex.done && ex.done === ex.total;
+  const stopped = ex.status !== "completed";
+  return [
+    { title: "Execute", text: executeText, status: { label: stopped ? `Stopped at ${ex.done} of ${ex.total}` : `${ex.done} tests run`, tone: stopped ? "warn" : "ok" }, state: "done", to: `/executions/${ex.id}` },
+    { title: "Report", text: reportText, status: { label: `${passed} of ${ex.done} passed`, tone: allPassed ? "ok" : "warn" }, state: "done", to: `/reports/${ex.id}` },
+  ];
+}
+
+function stages(run: Run | null, ex: Execution | null): Stage[] {
   const c = run?.counters;
   const explore: Stage = !run
     ? { title: "Explore and generate", text: "Agent walks the site and writes test cases per page.", status: { label: "Not started", tone: "neutral" }, state: "current" }
@@ -23,22 +49,19 @@ function stages(run: Run | null): Stage[] {
   const planText = "Untick the tests you do not want. Nothing to approve.";
   const ready = Boolean(run && !isActive(run.status) && c?.in_plan);
   const plan: Stage = ready
-    ? { title: "Test plan", text: planText, status: { label: `${c!.in_plan} tests`, tone: "ok" }, state: "done" }
+    ? { title: "Test plan", text: planText, status: { label: `${c!.in_plan} tests`, tone: "ok" }, state: "done", to: `/runs/${run!.id}/cases` }
     : { title: "Test plan", text: planText, status: { label: "Waiting", tone: "neutral" }, state: "later" };
-  return [
-    explore,
-    plan,
-    { title: "Execute", text: "Runs the plan on staging; every pass is proven on the real page.", status: { label: ready ? "Ready to run" : "After exploring", tone: ready ? "info" : "neutral" }, state: ready ? "current" : "later" },
-    { title: "Report", text: "Pass / fail with evidence per test case.", status: { label: "Next phase", tone: "neutral" }, state: "later" },
-  ];
+  return [explore, plan, ...runStages(ready, run, ex)];
 }
 
-function Pipeline({ run }: { run: Run | null }) {
+const MAX_RECENT = 50; // the most the API returns for the overview
+
+function Pipeline({ run, execution }: { run: Run | null; execution: Execution | null }) {
   return (
     <Card padding="lg">
       <h2 className="sr-only">Pipeline</h2>
       <ol className="m-0 flex list-none flex-wrap gap-6 p-0">
-        {stages(run).map((s, i) => (
+        {stages(run, execution).map((s, i) => (
           <li key={s.title} className="flex flex-[1_1_200px] items-start gap-3">
             <div
               className={
@@ -53,7 +76,9 @@ function Pipeline({ run }: { run: Run | null }) {
               {s.state === "done" ? <Check className="size-4" strokeWidth={1.8} /> : <span className="text-[13px] font-bold">{i + 1}</span>}
             </div>
             <div className="flex flex-col gap-1">
-              <div className="font-[650]">{s.title}</div>
+              <div className="font-[650]">
+                {s.to ? <Link to={s.to} className="text-ink underline-offset-2 hover:underline">{s.title}</Link> : s.title}
+              </div>
               <div className="text-[13px] text-muted">{s.text}</div>
               <div>
                 <Pill tone={s.status.tone}>{s.status.label}</Pill>
@@ -100,7 +125,7 @@ function Kpis({ run }: { run: Run }) {
         value={c.human_handoffs ?? "—"}
         foot={
           <span className="text-[13px] text-muted">
-            {c.human_handoffs === null ? "not recorded for runs started from the CLI" : c.human_handoffs === 0 ? "no OTP or captcha stops" : "OTP, captcha or bot-check stops"}
+            {c.human_handoffs === null ? "not recorded for this run" : c.human_handoffs === 0 ? "no OTP or captcha stops" : "OTP, captcha or bot-check stops"}
           </span>
         }
       />
@@ -178,7 +203,7 @@ function SourceBreakdown({ run }: { run: Run }) {
               <li key={s.key} className="flex flex-col gap-1.5">
                 <div className="flex justify-between text-[13px]">
                   <span className="font-semibold">
-                    {s.key} <span className="font-normal text-faint">- {s.label}</span>
+                    {s.label[0].toUpperCase() + s.label.slice(1)}
                   </span>
                   <span className="font-[650]">
                     {n} <span className="sr-only">({pct}%)</span>
@@ -200,7 +225,8 @@ export function OverviewPage() {
   const [recent, setRecent] = useState(5);
   const q = useQuery({ queryKey: ["overview", recent], queryFn: () => api.overview(recent), refetchInterval: 15_000 });
   const run = q.data?.latest_run ?? null;
-  useHeader([{ label: "Overview" }], <Pill tone="info" icon={ShieldCheck}>Staging</Pill>);
+  const environment = run?.environment ? run.environment[0].toUpperCase() + run.environment.slice(1) : null;
+  useHeader([{ label: "Overview" }], environment ? <Pill tone="info" icon={ShieldCheck}>{environment}</Pill> : null, [environment], run?.host);
 
   return (
     <>
@@ -228,7 +254,7 @@ export function OverviewPage() {
       ) : null}
       {q.data && !run ? (
         <>
-          <Pipeline run={null} />
+          <Pipeline run={null} execution={null} />
           <Card>
             <EmptyState
               icon={Compass}
@@ -246,11 +272,11 @@ export function OverviewPage() {
       ) : null}
       {run && q.data ? (
         <>
-          <Pipeline run={run} />
+          <Pipeline run={run} execution={q.data.latest_execution ?? null} />
           <Kpis run={run} />
           <div className="flex flex-wrap items-start gap-4">
             <div className="min-w-0 flex-[2_1_640px]">
-              <RecentRuns runs={q.data.recent_runs} canMore={q.data.recent_runs.length >= recent} onMore={() => setRecent((n) => n + 10)} />
+              <RecentRuns runs={q.data.recent_runs} canMore={q.data.recent_runs.length >= recent && recent < MAX_RECENT} onMore={() => setRecent((n) => Math.min(MAX_RECENT, n + 10))} />
             </div>
             <div className="min-w-0 flex-[1_1_340px]">
               <SourceBreakdown run={run} />

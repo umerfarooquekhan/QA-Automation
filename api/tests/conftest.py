@@ -11,6 +11,7 @@ from cryptography.fernet import Fernet
 os.environ["MONGODB_DB"] = os.environ.get("TEST_MONGODB_DB", "qa_platform_test")
 TEST_KEY = Fernet.generate_key().decode()
 os.environ["APP_SECRET_KEY"] = TEST_KEY          # the worker reads it from the environment
+os.environ.setdefault("ALLOW_PRIVATE_TARGETS", "1")        # the tests explore local sites (127.0.0.1); test_netguard turns it off
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

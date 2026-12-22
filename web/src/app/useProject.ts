@@ -5,5 +5,6 @@ import { api } from "@/lib/api";
 export function useProject() {
   const q = useQuery({ queryKey: ["overview", 1], queryFn: () => api.overview(1), staleTime: 15_000 });
   const latest = q.data?.latest_run ?? null;
-  return { name: latest?.host ?? null, latestRunId: latest?.id ?? null, isLoading: q.isLoading, isError: q.isError };
+  return { name: latest?.host ?? null, latestRunId: latest?.id ?? null, isLoading: q.isLoading, isError: q.isError && !q.data,
+           refetch: () => void q.refetch() };
 }

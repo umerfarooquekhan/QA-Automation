@@ -11,7 +11,7 @@ export function AssistantLogo({ size = 32, className, ring = false }: { size?: n
       height={size}
       viewBox="0 0 40 40"
       role="img"
-      aria-label="QA Assistant"
+      aria-label="Proofrun assistant"
       className={cn("shrink-0", className)}
     >
       <rect x="0" y="0" width="40" height="40" rx="12" fill="var(--color-ink)" />

@@ -30,11 +30,29 @@ def current_user(request: Request) -> dict:
     return user
 
 
+def is_operator(request: Request) -> bool:
+    """The person who runs this server: sees its system status. With accounts off that is the only user;
+    with accounts on it is the account of OWNER_EMAIL. Never raises (an anonymous visitor is not the operator)."""
+    settings: ApiSettings = request.app.state.settings
+    if not settings.auth_required:
+        return True
+    if not settings.owner_email:
+        return False
+    try:
+        user = current_user(request)
+    except HTTPException:
+        return False
+    return Accounts.is_verified(user) and (user.get("email") or "").strip().lower() == settings.owner_email.strip().lower()
+
+
 def get_store(request: Request) -> ApiStore:
     store: ApiStore = request.app.state.store
     if not request.app.state.settings.auth_required:
         return store
     user = current_user(request)
+    if not Accounts.is_verified(user):
+        # an account whose email address was never confirmed can log in (to ask for the link again), nothing more
+        raise HTTPException(status_code=403, detail="Confirm your email address first: open the link we sent you.")
     scoped = copy.copy(store)              # same database connection, this user's workspace
     scoped.workspace_id = user["workspace_id"]
     return scoped
@@ -49,3 +67,16 @@ def run_or_404(store: ApiStore, run_id: str) -> dict:
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
     return run
+
+
+def check_job_limit(store: ApiStore, settings: ApiSettings) -> None:
+    """One workspace may not fill the whole queue: at most N explorations + test runs waiting or running."""
+    limit = settings.max_waiting_jobs
+    if limit <= 0:
+        return
+    q = {"workspace_id": store.workspace_id, "status": {"$in": ["queued", "running", "waiting_human", "stopping"]}}
+    n = store.runs.count_documents(q) + store.db["executions"].count_documents(q)
+    if n >= limit:
+        raise HTTPException(status_code=429, detail=(
+            f"You already have {n} explorations and test runs waiting or running. "
+            "Wait for one to finish, or stop one, before starting another."))

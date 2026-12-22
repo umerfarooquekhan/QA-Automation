@@ -215,6 +215,7 @@ function TestDetail({ t, runId }: { t: ReportTest; runId: string }) {
           </div>
         ) : null}
       </div>
+      {t.evidence_deleted ? <p className="m-0 text-[13px] text-muted">The video, trace and screenshots of this test were deleted after the storage period. The result and its checks are kept.</p> : null}
       {t.video || t.trace ? (
         <div className="flex flex-wrap gap-2">
           {t.video ? <Button asChild variant="ghost"><a href={t.video} target="_blank" rel="noreferrer"><Film aria-hidden="true" />Watch the video</a></Button> : null}
@@ -304,8 +305,8 @@ export function ReportPage() {
   const q = useQuery({ queryKey: ["report", executionId], queryFn: () => api.report(executionId),
     refetchInterval: (query) => (isActive(query.state.data?.status) ? 8000 : false) });
   const [filter, setFilter] = useState<Filter>({});
-  useHeader([{ label: "Reports", to: "/reports" }, { label: `Report ${shortId(executionId)}` }]);
   const r = q.data;
+  useHeader([{ label: "Reports", to: "/reports" }, { label: `Report ${shortId(executionId)}` }], undefined, [], r?.host);
   const pick = (f: Filter) => { setFilter(f); document.getElementById("tests")?.scrollIntoView({ behavior: "smooth", block: "start" }); };
   if (q.isLoading) return <Spinner label="Building the report" />;
   if (q.isError || !r) return <ErrorState error={q.error ?? new Error("Report not found")} onRetry={() => q.refetch()} />;

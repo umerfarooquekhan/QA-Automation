@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import random
 import re
-from typing import Optional
+from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
 from executor.models import ExecCase
@@ -31,6 +31,29 @@ def from_case_doc(doc: dict) -> ExecCase:
         expected=expected,
         run_id=doc.get("run_id"),
     )
+
+
+ACCOUNT_PLACEHOLDERS = ("{{USERNAME}}", "{{PASSWORD}}")
+
+
+def account_placeholders(texts: Iterable[Optional[str]]) -> set[str]:
+    """Which test account placeholders these step texts / values use."""
+    joined = "\n".join(t for t in texts if t)
+    return {p for p in ACCOUNT_PLACEHOLDERS if p in joined}
+
+
+def missing_account(texts: Iterable[Optional[str]], username: Optional[str], password: Optional[str]) -> Optional[str]:
+    """A test that types the test account can not run without one: the placeholder would become an empty
+    field and the test would silently test something else (an empty username instead of a valid one).
+    Returns the reason in plain words, or None when the test has what it needs."""
+    used = account_placeholders(texts)
+    if "{{USERNAME}}" in used and not username:
+        return ("this test types the test account ({{USERNAME}}), but the run has no test account: "
+                "the field would stay empty")
+    if "{{PASSWORD}}" in used and not password:
+        return ("this test types the password of the test account ({{PASSWORD}}), but no password was given "
+                "for this run: the field would stay empty")
+    return None
 
 
 class Values:

@@ -100,6 +100,7 @@ def build_report(db: Any, execution: dict, file_url: Callable[[str, Optional[str
             "final_screenshot": file_url(d["case_uid"], ev.get("final_screenshot")),
             "video": file_url(d["case_uid"], ev.get("video")),
             "trace": file_url(d["case_uid"], ev.get("trace")),
+            "evidence_deleted": bool(d.get("evidence_deleted")),
         })
         row = pages.setdefault(page, {"page": page, "total": 0, **{k: 0 for k in OUTCOME_ORDER}})
         row["total"] += 1
@@ -120,6 +121,7 @@ def build_report(db: Any, execution: dict, file_url: Callable[[str, Optional[str
         "finished_at": finished,
         "duration_s": round((finished - started).total_seconds()) if isinstance(started, datetime) and isinstance(finished, datetime) else None,
         "browser": f"Chromium, {VIEWPORT}",
+        "evidence_deleted": bool(execution.get("files_deleted_at")),     # files removed after the retention time
         "planned": len(execution.get("case_uids") or []),
         "total": total,
         "counts": counts,

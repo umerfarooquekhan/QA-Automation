@@ -6,12 +6,11 @@ import { AssistantWidget } from "@/components/assistant/AssistantWidget";
 import { Button } from "@/components/ui/button";
 import { HeaderProvider, useHeaderState } from "./header-context";
 import { Sidebar } from "./Sidebar";
-import { useProject } from "./useProject";
 
 function Breadcrumbs() {
-  const { crumbs } = useHeaderState();
-  const project = useProject();
-  const all = [{ label: project.name ?? "Workspace", to: "/" }, ...crumbs];
+  const { crumbs, site } = useHeaderState();
+  // Before, this was always the host of the NEWEST run: an old report of site A was shown under site B.
+  const all = [{ label: site || "Proofrun", to: "/" }, ...crumbs];
   return (
     <nav aria-label="Breadcrumb" className="min-w-0">
       <ol className="m-0 flex list-none flex-wrap items-center gap-1.5 p-0 text-sm">

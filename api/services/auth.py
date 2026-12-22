@@ -27,6 +27,7 @@ SESSION_COOKIE = "qa_session"
 SESSION_DAYS = 30
 MAX_FAILURES = 10                 # wrong passwords per email ...
 FAILURE_WINDOW = timedelta(minutes=15)   # ... in this window, then login waits
+VERIFY_LINK_LIFETIME = timedelta(hours=24)
 _N, _R, _P = 2 ** 14, 8, 1        # scrypt cost (about 16 MB of memory per hash)
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -71,6 +72,7 @@ class Accounts:
 
     def ensure_indexes(self) -> None:
         self.users.create_index([("email", ASCENDING)], unique=True)
+        self.users.create_index([("verify_token_hash", ASCENDING)], sparse=True)
         self.sessions.create_index([("token_hash", ASCENDING)], unique=True)
         self.sessions.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0)
         self.failures.create_index([("email", ASCENDING), ("at", ASCENDING)])
@@ -78,7 +80,10 @@ class Accounts:
 
     # ------------------------------------------------------------ sign up / log in
     def signup(self, email: str, password: str, name: str, *, owner_email: str = "",
-               free_credits: int = 0) -> dict:
+               free_credits: int = 0, verify_email: bool = False) -> dict:
+        """verify_email: the account is created unconfirmed and gets its free credits only when the emailed
+        link is opened (confirm_email). Without it a script could create accounts with made-up addresses and
+        collect free credits forever."""
         email = email.strip().lower()
         if not EMAIL_RE.match(email):
             raise AuthError(422, "Enter a valid email address")
@@ -92,7 +97,9 @@ class Accounts:
             and self.workspaces.find_one({"_id": "default"}) is None
         workspace_id = "default" if owns_default else f"ws_{ObjectId()}"
         user = {"email": email, "name": name, "password_hash": hash_password(password),
-                "workspace_id": workspace_id, "created_at": _now(), "last_login_at": None}
+                "workspace_id": workspace_id, "created_at": _now(), "last_login_at": None,
+                "email_verified": not verify_email,
+                **({"pending_credits": free_credits} if verify_email else {})}
         try:
             user["_id"] = self.users.insert_one(user).inserted_id
         except DuplicateKeyError:
@@ -100,10 +107,39 @@ class Accounts:
         self.workspaces.update_one({"_id": workspace_id}, {"$setOnInsert": {
             "owner_user_id": str(user["_id"]), "name": f"{name}'s workspace", "credits": 0, "created_at": _now()}},
             upsert=True)
-        if free_credits > 0:
+        if free_credits > 0 and not verify_email:
             from api.services.credits import Credits
             Credits(self.users.database, workspace_id).grant(free_credits, "Free credits for signing up")
         return user
+
+    # ------------------------------------------------------------ email verification
+    def new_email_token(self, user: dict) -> str:
+        """A fresh link token (the older one stops working). Only its SHA-256 is stored."""
+        token = secrets.token_urlsafe(32)
+        self.users.update_one({"_id": user["_id"]}, {"$set": {
+            "verify_token_hash": _token_hash(token), "verify_expires_at": _now() + VERIFY_LINK_LIFETIME}})
+        return token
+
+    def confirm_email(self, token: str) -> dict:
+        """The emailed link was opened: the account is confirmed and gets its free credits - exactly once."""
+        user = self.users.find_one({"verify_token_hash": _token_hash(token or "")}) if token else None
+        if not user:
+            raise AuthError(400, "This link is not valid any more. Log in and ask for a new one.")
+        exp = user.get("verify_expires_at")
+        if exp and (exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)) < _now():
+            raise AuthError(400, "This link has expired. Log in and ask for a new one.")
+        done = self.users.update_one({"_id": user["_id"], "email_verified": False},
+                                     {"$set": {"email_verified": True, "email_verified_at": _now()},
+                                      "$unset": {"verify_token_hash": "", "verify_expires_at": "", "pending_credits": ""}})
+        if done.modified_count and int(user.get("pending_credits") or 0) > 0:      # only the request that flipped it
+            from api.services.credits import Credits
+            Credits(self.users.database, user["workspace_id"]).grant(int(user["pending_credits"]),
+                                                                     "Free credits for signing up")
+        return self.users.find_one({"_id": user["_id"]}) or user
+
+    @staticmethod
+    def is_verified(user: dict) -> bool:
+        return user.get("email_verified") is not False       # accounts made before verification existed count
 
     def login(self, email: str, password: str) -> dict:
         email = email.strip().lower()

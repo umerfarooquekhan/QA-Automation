@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { Link, useParams } from "react-router";
 import { useHeader } from "@/app/header-context";
 import { LiveBrowser } from "@/components/LiveBrowser";
+import { LoginWallNote } from "@/components/LoginWallNote";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
@@ -251,6 +252,7 @@ export function LiveRunPage() {
     [{ label: "Explore a site", to: "/explore" }, { label: `Run ${shortId(runId)}` }],
     v ? <Pill tone={v.tone} icon={v.icon}>{v.label}</Pill> : null,
     [v?.label],
+    run?.host,
   );
 
   if (q.isLoading) return <Spinner label="Loading the run" />;
@@ -274,13 +276,14 @@ export function LiveRunPage() {
       {stop.isError ? <ErrorState error={stop.error} /> : null}
       {run.status === "queued" ? (
         <Card padding="md" role="status">
-          <Spinner label="Queued: the worker picks this run up in a few seconds. If nothing happens, check that the worker is running (Settings)." />
+          <Spinner label="Queued: this run starts in a few seconds, as soon as a browser is free." />
         </Card>
       ) : null}
       <ProgressCard run={run} now={now} />
       {run.human ? <HumanBanner run={run} now={now} /> : null}
       {run.human ? <BrowserCard run={run} active={active} /> : null}
       {!active ? <FinishedCard run={run} /> : null}
+      {run.login_wall ? <LoginWallNote /> : null}
       <div className="flex flex-wrap items-start gap-4">
         <div className="min-w-0 flex-[1_1_380px]">
           <PagesCard runId={run.id} active={active} />

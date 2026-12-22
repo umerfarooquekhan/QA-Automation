@@ -21,13 +21,13 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from core.blockers import detect_blocker
-from core.browser import LAUNCH_ARGS
+from core.browser import launch_chromium
 from core.human_gate import BLOCKS_AUTOMATION, PollingHumanGate, site_blocks_automation
 from core.locators import LocatorNotFound
 from core.login import Credentials, find_login_form, login, session_file_for
-from executor.agent import AgentOutcome, perform, run_agent
-from executor.assertions import NO_CHANGE_RE, guard, run_all
-from executor.case_input import Values
+from executor.agent import AgentOutcome, perform, run_agent, step_safety_problem
+from executor.assertions import expects_no_change, guard, run_all
+from executor.case_input import Values, missing_account
 from executor.judge import judge
 from executor.models import CaseResult, ExecCase, Recording, StepLog
 from executor.session import ExecSession
@@ -60,9 +60,14 @@ class ExecContext:
     should_stop: Callable[[], bool] = lambda: False
     session_file: Optional[Path] = field(default=None)
     live_prefix: Optional[str] = None        # stream each worker's browser to the web app as "<prefix>-<slot>"
+    never_click: list[str] = field(default_factory=list)   # the user's never-click words of this site (run.never_touch)
+    # Set when logging in failed once in this run. The tests that need a login are then reported as "could not
+    # run" WITHOUT trying again: a wrong password tried once per test locks the test account on the customer's site.
+    login_failed: Optional[str] = None
 
 
 _slot = threading.local()     # which parallel worker (0, 1, 2 ...) runs the current test
+_LOGIN_LOCK = threading.Lock()   # one login attempt at a time (per process; logins are rare)
 
 
 def current_slot() -> int:
@@ -110,6 +115,14 @@ class _Browser:
         self.opened_s = 0.0
         self.session: Optional[ExecSession] = None
         self.video_path: Optional[str] = None
+        # A test whose own steps type the password (a login test, a "confirm your password" page) gets no
+        # trace file: the trace would contain the password. Video and screenshots show the field masked.
+        self.typed_password = "{{PASSWORD}}" in "\n".join(case.how)
+
+    def note_steps(self, steps: list) -> None:
+        """Steps that were really performed (the AI may type {{PASSWORD}} where the case text does not say so)."""
+        if any("{{PASSWORD}}" in (getattr(s, "value", None) or "") for s in steps):
+            self.typed_password = True
 
     def __enter__(self) -> ExecSession:
         t0 = time.monotonic()
@@ -126,20 +139,23 @@ class _Browser:
             state_file = ctx.session_file or session_file_for(ctx.login_url or case.start_url)
             state_file = str(state_file) if Path(state_file).is_file() else None
         self.session = ExecSession(headless=ctx.headless, storage_state=state_file, browser=self.browser,
+                                   never_click=ctx.never_click,
                                    video_dir=self.folder if ctx.video else None).start()
         self.cast = None
         if ctx.live_prefix:
             from api.services.live import Screencast
             self.cast = Screencast(self.session.page, f"{ctx.live_prefix}-{getattr(_slot, 'value', 0)}").start()
+        self.session.goto(case.start_url)
+        if case.requires_login:
+            self._ensure_logged_in()
+        # The trace starts only AFTER the login: a Playwright trace stores every typed value, so a trace that
+        # covered the login would keep the test account's password in a file the user can download.
         try:
             # no screenshots in the trace: the video and the step pictures already show the screen, and a trace
             # full of screenshots of a busy page grew to 30+ MB and took long to save after every test
             self.session.context.tracing.start(screenshots=False, snapshots=True)
         except Exception:
             pass
-        self.session.goto(case.start_url)
-        if case.requires_login:
-            self._ensure_logged_in()
         blocker = detect_blocker(self.session.page)
         if blocker and not ask_human(ctx, self.session.page, blocker):
             raise CannotRun(f"{blocker.kind} on {self.session.page.url}: a person has to complete it", blocked=True)
@@ -157,8 +173,17 @@ class _Browser:
             return
         if not ctx.credentials:
             raise CannotRun("this test needs a logged-in user, but no test account was given")
-        res = login(s, ctx.login_url or s.page.url, ctx.credentials, ctx.gate or PollingHumanGate(timeout_s=300),
-                    state_file=ctx.session_file)
+        if ctx.login_failed:
+            raise CannotRun(f"login failed: {ctx.login_failed} (not tried again for this test: repeated failed "
+                            "logins can lock the test account)")
+        with _LOGIN_LOCK:                  # parallel tests: one logs in, the others use what it found out
+            if ctx.login_failed:
+                raise CannotRun(f"login failed: {ctx.login_failed} (not tried again for this test: repeated failed "
+                                "logins can lock the test account)")
+            res = login(s, ctx.login_url or s.page.url, ctx.credentials, ctx.gate or PollingHumanGate(timeout_s=300),
+                        state_file=ctx.session_file)
+            if not res.success:
+                ctx.login_failed = res.reason
         if not res.success:
             raise CannotRun(f"login failed: {res.reason}")
         if res.session_file:
@@ -183,9 +208,12 @@ class _Browser:
         except Exception:
             pass
         try:
-            p = self.folder / "trace.zip"
-            s.context.tracing.stop(path=str(p))
-            ev["trace"] = str(p)
+            if self.typed_password:
+                s.context.tracing.stop()             # the test typed the password: its trace is thrown away
+            else:
+                p = self.folder / "trace.zip"
+                s.context.tracing.stop(path=str(p))
+                ev["trace"] = str(p)
         except Exception:
             pass
         try:
@@ -204,6 +232,15 @@ class _Browser:
 
 def run_case(case: ExecCase, ctx: ExecContext, *, execution_id: str = "local", browser: Any = None) -> CaseResult:
     """browser: an already running Chromium to open the test's fresh context in (much faster than a new browser)."""
+    problem = missing_account(case.how, ctx.values.username, ctx.values.password)
+    if problem:
+        # never run it with empty fields: the result would be about another test than the one in the plan
+        res = _base(case, "ai")
+        res.reason = problem
+        res.cause = "setup"
+        res.fix = ("Run it again and enter the password of the test account." if ctx.values.username else
+                   "Start a new exploration with a test account, then run this test from that plan.")
+        return res
     rec = None if ctx.rerecord or not ctx.store else ctx.store.get_recording(case.uid)
     if rec and rec.fingerprint == case.fingerprint() and rec.assertions:
         return _replay(case, rec, ctx, execution_id, browser)
@@ -242,11 +279,16 @@ def _not_run_cause(reason: str) -> tuple[str, str]:
     r = reason.lower()
     if "blocks automated browsers" in r:
         return "setup", "Ask the site owner to allowlist the testing tool (bot protection), or test a staging copy without it."
-    if "login" in r or "logged-in" in r or "test account" in r:
+    # only a failed LOGIN, not every reason that mentions a 'Login' button
+    if r.startswith("login failed") or "logged-in user" in r or "test account" in r:
         return "setup", "Check the test account and password in the run settings."
     if "captcha" in r or "bot-protection" in r or "code" in r and "2fa" in r or "a person has to complete" in r:
         return "setup", "A person has to complete this step: run it again and finish it in the live browser."
-    if "could not be completed" in r or "step could not be done" in r or "did not finish" in r:
+    if "the agent never clicks" in r:
+        return "test", ("This test needs a control the agent never clicks (delete, pay, log out, or a word on your "
+                        "never-click list). Remove that step from the test, or take the word off the list.")
+    if "could not be completed" in r or "step could not be done" in r or "did not finish" in r \
+            or "could not perform the steps" in r:
         return "test", "A step does not match the page: edit the test's steps."
     return "setup", "Run it again; if it repeats, the activity log has the details."
 
@@ -276,8 +318,10 @@ def _record(case: ExecCase, ctx: ExecContext, execution_id: str, *, mode: str = 
         start_url = session.page.url
         outcome: AgentOutcome = run_agent(session, case, ctx.values, llm, model=ctx.agent_model,
                                           evidence_dir=browser.folder, should_stop=ctx.should_stop,
-                                          timings=res.timings, on_blocker=lambda b: ask_human(ctx, session.page, b))
+                                          timings=res.timings, on_blocker=lambda b: ask_human(ctx, session.page, b),
+                            never_click=ctx.never_click)
         res.steps = outcome.logs
+        browser.note_steps([log.step for log in outcome.logs])
         if outcome.blocked:
             raise CannotRun(outcome.reason, blocked=True)
         if not outcome.ok or outcome.final is None or outcome.before_last is None:
@@ -290,7 +334,7 @@ def _record(case: ExecCase, ctx: ExecContext, execution_id: str, *, mode: str = 
         did_actions = any(s.action != "navigate" for s in outcome.steps)
         proven, problems, results = guard(verdict.assertions, final=outcome.final, before_trigger=outcome.before_last,
                                           start_url=start_url, did_actions=did_actions,
-                                          expects_no_change=bool(NO_CHANGE_RE.search(case.expected or "")),
+                                          expects_no_change=expects_no_change(case.expected or ""),
                                           expected=case.expected or "",
                                           typed_into=[st.locator for st in outcome.steps if st.action == "fill" and st.locator],
                                           only_typed=all(st.action in ("navigate", "fill") for st in outcome.steps))
@@ -337,10 +381,43 @@ def _record(case: ExecCase, ctx: ExecContext, execution_id: str, *, mode: str = 
     return res
 
 
+def _not_caused_by_action(case: ExecCase, steps: list, assertions: list, before: Any, final: Any,
+                          start_url: str) -> list[str]:
+    """Replay and heal run the SAME proof as the first run: the checks must not only be true on the final
+    page, at least one must have become true because of the last action. Without this, "the text 'John' is
+    visible" passes forever once a John exists - also on the day the Save button stops working.
+    Returns the problems (empty = proven)."""
+    did_actions = any(s.action != "navigate" for s in steps)
+    proven, problems, _ = guard(list(assertions), final=final, before_trigger=before, start_url=start_url,
+                                did_actions=did_actions,
+                                expects_no_change=expects_no_change(case.expected or ""),
+                                expected=case.expected or "",
+                                typed_into=[st.locator for st in steps if st.action == "fill" and st.locator],
+                                only_typed=all(st.action in ("navigate", "fill") for st in steps))
+    return [] if proven else problems
+
+
+def _unproven(res: CaseResult, problems: list[str]) -> None:
+    res.status = "needs_review"
+    res.reason = ("The checks are true on the page, but this run does not prove that the test's action caused "
+                  "them: " + "; ".join(problems[:3]))
+    res.cause = "unclear"
+    res.fix = ("The result was already on the page before the last step (for example a record left by an earlier "
+               "run). Watch the video: if the action did nothing, it is an app problem; otherwise make the test "
+               "use a new value on every run ({{UNIQUE}}) or clean up its data.")
+
+
+def _step_impossible(reason: str) -> bool:
+    """The agent's own words for "this step can not be done on this page" (not: AI error, stopped, ran out of rounds)."""
+    r = (reason or "").lower()
+    return "step could not be done" in r or "could not perform the steps" in r
+
+
 def _replay(case: ExecCase, rec: Recording, ctx: ExecContext, execution_id: str, shared: Any = None) -> CaseResult:
     res = _base(case, "replay")
     t0 = time.monotonic()
     browser = _Browser(case, ctx, _folder(ctx, execution_id, case), shared)
+    browser.note_steps(rec.steps)
     heal_needed: Optional[str] = None
     try:
         session = browser.__enter__()
@@ -349,6 +426,9 @@ def _replay(case: ExecCase, rec: Recording, ctx: ExecContext, execution_id: str,
         ta = time.monotonic()
         before_last = None
         for i, step in enumerate(rec.steps, 1):
+            unsafe = step_safety_problem(step.action, step.element, ctx.never_click)
+            if unsafe:       # e.g. the word was put on the never-click list after this test was recorded
+                raise CannotRun(unsafe)
             try:
                 before_last = capture_state(session.page) if i == len(rec.steps) else before_last
                 perform(session, step, ctx.values)
@@ -373,6 +453,8 @@ def _replay(case: ExecCase, rec: Recording, ctx: ExecContext, execution_id: str,
                 res.cause = "app"
                 res.fix = ("This test passed before with the same steps: check what changed in the app. If the change "
                            "is intended, run the test again with 'learn again'.")
+            elif (unproven := _not_caused_by_action(case, rec.steps, rec.assertions, before_last, final, start_url)):
+                _unproven(res, unproven)
             else:
                 res.status = "passed"
                 res.reason = "Proven by: " + "; ".join(r.assertion.describe() for r in res.assertions)
@@ -405,11 +487,24 @@ def _heal(case: ExecCase, rec: Recording, ctx: ExecContext, execution_id: str, w
         start_url = session.page.url
         outcome = run_agent(session, case, ctx.values, llm, model=ctx.agent_model,
                             evidence_dir=browser.folder, should_stop=ctx.should_stop, timings=res.timings,
-                            on_blocker=lambda b: ask_human(ctx, session.page, b))
+                            on_blocker=lambda b: ask_human(ctx, session.page, b),
+                            never_click=ctx.never_click)
         res.steps = outcome.logs
+        browser.note_steps([log.step for log in outcome.logs])
         if outcome.blocked:
             raise CannotRun(outcome.reason, blocked=True)
         if not outcome.ok or outcome.final is None:
+            if _step_impossible(outcome.reason):
+                # This test PASSED before with these steps. Now a control it needs is gone and there is no
+                # other way to do the step: that is a change in the app (a regression), not a broken test.
+                res.status = "failed"
+                res.reason = (f"This test passed before. Now {why}, and the step can not be done another way "
+                              f"({outcome.reason}).")
+                res.actual = "A control this test uses is no longer on the page."
+                res.cause = "app"
+                res.fix = ("Check what changed in the app: something this test used is gone. If the change is "
+                           "intended, edit the test's steps and run it again.")
+                return res
             raise CannotRun(f"replay stopped at {why}; the AI could not redo the steps either: {outcome.reason}")
         res.assertions = run_all(rec.assertions, outcome.final, start_url=start_url)
         failed = [r for r in res.assertions if not r.passed]
@@ -420,6 +515,9 @@ def _heal(case: ExecCase, rec: Recording, ctx: ExecContext, execution_id: str, w
             res.actual = _summary(outcome.before_last or outcome.final, outcome.final)
             res.cause = "app"
             res.fix = "The page changed and the result is now different: check whether the app change is intended."
+        elif (unproven := _not_caused_by_action(case, outcome.steps, rec.assertions, outcome.before_last,
+                                                outcome.final, start_url)):
+            _unproven(res, unproven)
         else:
             res.status = "passed"
             res.reason = f"Healed: {why}. Steps updated; proven by the original checks."
@@ -461,8 +559,8 @@ def warm_up_login(cases: list[ExecCase], ctx: ExecContext) -> Optional[str]:
             if not res.success:
                 return f"login failed: {res.reason}"
             ctx.session_file = Path(res.session_file) if res.session_file else ctx.session_file
-    except Exception as exc:   # noqa: BLE001
-        return f"login failed: {exc}"
+    except Exception as exc:   # noqa: BLE001 - the browser, not the login: the tests may still try themselves
+        return f"the login could not be tried: {exc}"
     return None
 
 
@@ -498,7 +596,12 @@ def run_cases(cases: list[ExecCase], ctx: ExecContext, *, execution_id: str = "l
                 time.sleep(1 + attempt * 2)
 
     problem = warm_up_login(cases, ctx)
-    if problem:
+    if problem and problem.startswith("login failed: "):
+        ctx.login_failed = problem.removeprefix("login failed: ")
+        needing = sum(1 for c in cases if c.requires_login)
+        note(f"Login before the tests: {problem}. The {needing} tests that need the login are not run and the "
+             f"login is not tried again; the other tests run. Check the test account and its password.")
+    elif problem:
         note(f"Login before the tests: {problem}")
 
     def stopping() -> bool:
@@ -526,7 +629,7 @@ def run_cases(cases: list[ExecCase], ctx: ExecContext, *, execution_id: str = "l
                     if browser is None or not browser.is_connected():
                         if browser is not None:
                             note(f"Browser {slot + 1} stopped working: starting a new one")
-                        browser = pw.chromium.launch(headless=ctx.headless, args=LAUNCH_ARGS)
+                        browser = launch_chromium(pw, headless=ctx.headless)
                     r = run_case(case, ctx, execution_id=execution_id, browser=browser)
                 except Exception as exc:
                     note(f"{case.id}: unexpected error {type(exc).__name__}: {str(exc)[:200]}{_where(exc)}")
