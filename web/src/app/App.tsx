@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card";
 import { EmptyState, ErrorState } from "@/components/ui/states";
 import { ApiError } from "@/lib/api";
 import { useMe } from "@/lib/auth";
-import { LoginPage, SignupPage } from "@/pages/AuthPages";
+import { LoginPage, SignupPage, VerifyEmailNotice, VerifyEmailPage } from "@/pages/AuthPages";
 import { CasesIndex } from "@/pages/CasesIndex";
 import { ExecutionDetailPage, ExecutionListPage } from "@/pages/ExecutionPages";
 import { LiveRunPage } from "@/pages/LiveRunPage";
@@ -69,12 +69,17 @@ function RequireAuth() {
     }
     return <Navigate to={`/login?next=${encodeURIComponent(pathname + search)}`} replace />;
   }
-  if (me.error) {
+  // Only when we never learned who is logged in. A background refresh that fails (the API restarts, the Wi-Fi
+  // blinks) keeps the last answer: taking the whole app away would lose a half-filled form or a live OTP step.
+  if (me.error && !me.data) {
     return (
       <div className="p-8">
         <ErrorState error={me.error} onRetry={() => me.refetch()} />
       </div>
     );
+  }
+  if (me.data?.user && me.data.email_verified === false) {
+    return <VerifyEmailNotice email={me.data.user.email} />;
   }
   return <AppShell />;
 }
@@ -82,6 +87,7 @@ function RequireAuth() {
 const router = createBrowserRouter([
   { path: "/login", element: <LoginPage />, errorElement: <RouteError /> },
   { path: "/signup", element: <SignupPage />, errorElement: <RouteError /> },
+  { path: "/verify-email", element: <VerifyEmailPage />, errorElement: <RouteError /> },
   {
     element: <RequireAuth />,
     errorElement: <RouteError />,

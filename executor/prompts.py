@@ -61,7 +61,8 @@ JUDGE_SYSTEM = """You are the QA judge for ONE executed test case. Decide whethe
 EXPECTED RESULT, and propose checks that prove it.
 
 You get: the expected result, the actions performed, EVIDENCE (what changed: URL before/after, text that
-appeared or disappeared, visible messages, elements that appeared or disappeared) and the FINAL PAGE.
+appeared or disappeared, visible messages, elements that appeared or disappeared, dialogs_shown: the browser
+alert / confirm boxes that came up and how they were answered, "OK" or "Cancel") and the FINAL PAGE.
 
 Reply with ONE JSON object:
 {"verdict": "pass|fail|unclear",
@@ -82,6 +83,8 @@ Check types:
   link_href_contains (element: a link, value: part of its address, e.g. "linkedin.com"),
   new_tab_opened (value: optional part of the new tab's address, from new_tabs_opened),
   file_downloaded (value: optional part of the file name, from files_downloaded)
+  dialog_shown (value: part of the dialog's text, copied from dialogs_shown) - a browser alert / confirm
+     box. It is not part of the page, so its text is NEVER in final_visible_text: prove it with this check
 
 Rules (they are enforced by code; checks that break them are thrown away):
 - Use only facts from EVIDENCE and FINAL PAGE. Copy text values EXACTLY from new_text, messages_after or
@@ -96,7 +99,7 @@ Rules (they are enforced by code; checks that break them are thrown away):
   next to a "* Required" note). If the expected result says the page stays the same (e.g. every record is
   still listed), check what the expected result describes; the code verifies that nothing changed.
   A link that opens in a new tab or a file download does not change the page: use new_tab_opened or
-  file_downloaded. If NO actions were performed (the test only looks at the page), check what the expected
+  file_downloaded. A dialog that came up because of the action counts as changed too (dialog_shown). If NO actions were performed (the test only looks at the page), check what the expected
   result describes on the final page.
 - text_visible / text_not_visible need at least 3 characters and must be specific (a full error sentence, a
   heading) - never a lone number or a common word. For a lone number (badge, counter) use
@@ -110,7 +113,12 @@ Rules (they are enforced by code; checks that break them are thrown away):
   that does not exist (an id nobody has, a name not in the list), expected data the app does not have, guessed a
   result the app does differently but reasonably, or a step did not match the page. "app" when the app clearly
   misbehaved: an error page, a crash message, a broken link, a form that accepts what it must refuse or refuses
-  valid input, a button that does nothing. "unclear" when the evidence does not tell. Write "fix" for the person
+  valid input, a button that does nothing. "unclear" when the evidence does not tell.
+  Before you answer "app", compare the app's message with ACTIONS PERFORMED: say that a field was filled only
+  when an action filled it with a value. A fill marked "NOTHING was typed", a fill with '' and a field no action
+  touched are EMPTY fields. When the app reports exactly what the test did (it says a field is required and the
+  test left that field empty, it says a value is invalid and the typed value is invalid), the app is right: if
+  the expected result wanted another message, the cause is "test", not "app". Write "fix" for the person
   reading the report, e.g. "Search for an id shown in the employee list" or "Check why Save shows a server error".
 """
 

@@ -34,6 +34,26 @@ NO_CHANGE_RE = re.compile(
     r"\b(no change|not change|does(n't| not) change|nothing (changes|happens)|unchanged|remains?|stays?|"
     r"still (shows?|displays?|lists?)|same (page|list|results?|records?)|"
     r"all (the )?(records|results|items|entries|rows)\b)", re.I)
+# The same, without the two weak words. "The user STAYS on the login page" is about the address, not about
+# the content: "an error message is shown and the user stays on the page" expects a change.
+_STRONG_NO_CHANGE_RE = re.compile(
+    r"\b(no change|not change|does(n't| not) change|nothing (changes|happens)|unchanged|"
+    r"(remains?|stays?) (the same|unchanged|as (it )?(is|was)|visible|listed|displayed|in the (list|table)|selected|empty)|"
+    r"still (shows?|displays?|lists?)|same (page|list|results?|records?)|"
+    r"all (the )?(records|results|items|entries|rows)\b)", re.I)
+# The expected result says that something NEW shows up: then "nothing changed" can never be the outcome.
+_APPEARS_RE = re.compile(
+    r"\b(is|are|gets?|be|becomes?) (shown|displayed|visible|highlighted|added|opened|updated|created|saved)\b|"
+    r"\b(appears?|shows up|pops up|opens|message|error|warning|alert|notification|toast|tooltip|validation)\b", re.I)
+
+
+def expects_no_change(expected: str) -> bool:
+    """Does the expected result say that the page stays as it was? Only then may "nothing changed" count as
+    the outcome of an action (otherwise a dead button would pass every such test)."""
+    expected = expected or ""
+    if _STRONG_NO_CHANGE_RE.search(expected):
+        return True
+    return bool(NO_CHANGE_RE.search(expected)) and not _APPEARS_RE.search(expected)
 
 
 def _path(url: str) -> str:
@@ -112,6 +132,10 @@ def evaluate(a: Assertion, state: PageState, *, start_url: str = "") -> tuple[bo
         hit = [f for f in state.downloads if not a.value or norm(a.value) in norm(f)]
         return bool(hit), (hit[0] if hit else "no file was downloaded")
 
+    if t == "dialog_shown":
+        hit = [d for d in state.dialogs if not a.value or norm(a.value) in norm(d)]
+        return bool(hit), (hit[0] if hit else "no dialog was shown" if not state.dialogs else state.dialogs[-1])
+
     if t == "element_text_equals":
         texts = find_texts(state, a.locator)
         if not texts:
@@ -181,10 +205,11 @@ def _changed(a: Assertion, before: PageState, final: PageState, start_url: str) 
 
 
 def page_unchanged(before: PageState, final: PageState) -> bool:
-    """Same address, no text appeared or disappeared, no new message, no new tab or download."""
+    """Same address, no text appeared or disappeared, no new message, no new tab, download or dialog."""
     return (_path(before.url) == _path(final.url) and set(before.lines) == set(final.lines)
             and set(final.messages) <= set(before.messages)
-            and len(final.new_tabs) == len(before.new_tabs) and len(final.downloads) == len(before.downloads))
+            and len(final.new_tabs) == len(before.new_tabs) and len(final.downloads) == len(before.downloads)
+            and len(final.dialogs) == len(before.dialogs))
 
 
 # Words in an expected result that make something DISAPPEARING part of the outcome: then a "not visible" check is

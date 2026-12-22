@@ -207,6 +207,7 @@ def live_session_class(key: str) -> type:
     """A BrowserSession that streams its page to data/live/<key>.jpg for the whole session."""
 
     class LiveBrowserSession(BrowserSession):
+        live_key = key                      # which live view this class streams to (one class per run)
         _cast: Optional[Screencast] = None
 
         def start(self):

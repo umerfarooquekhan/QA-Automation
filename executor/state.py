@@ -12,6 +12,7 @@ from typing import Any
 from playwright.sync_api import BrowserContext, Page
 
 from explorer.page_snapshot import PageSnapshot, capture_snapshot
+from explorer.safety import never_click_reason
 
 _WS = re.compile(r"\s+")
 MAX_TEXT = 200_000
@@ -46,9 +47,26 @@ _TEXTS_JS = r"""
 _EVENTS: dict[int, dict[str, list]] = {}
 
 
-def track(context: BrowserContext) -> None:
-    ev: dict[str, list] = {"pages": [], "downloads": []}
+def track(context: BrowserContext, never_click: tuple[str, ...] | list[str] = ()) -> None:
+    """Record what does not show on the page itself (new tabs, downloads, browser dialogs) and answer dialogs.
+
+    A dialog (alert / confirm / prompt) is answered the way a user doing the test would: OK. Before, every
+    dialog was cancelled, so no test with a "Are you sure?" step could ever pass, and the app looked broken.
+    The one exception is a dialog that asks to delete, pay, log out or names a never-click word: Cancel."""
+    ev: dict[str, list] = {"pages": [], "downloads": [], "dialogs": []}
     _EVENTS[id(context)] = ev
+
+    def on_dialog(d) -> None:
+        try:
+            kind, message = d.type, (d.message or "")[:300]
+        except Exception:
+            kind, message = "dialog", ""
+        refuse = kind in ("confirm", "prompt") and never_click_reason(message, list(never_click)) is not None
+        ev["dialogs"].append(f"{kind} {message!r} -> {'Cancel (safety rule)' if refuse else 'OK'}")
+        try:
+            d.dismiss() if refuse else d.accept()
+        except Exception:
+            pass
     context.on("page", lambda p: ev["pages"].append(p))
     context.on("close", lambda _c: _EVENTS.pop(id(context), None))
 
@@ -60,16 +78,17 @@ def track(context: BrowserContext) -> None:
 
     def watch(p: Page) -> None:
         p.on("download", on_download)
+        p.on("dialog", on_dialog)
 
     context.on("page", watch)
     for p in context.pages:
         watch(p)
 
 
-def _events(page: Page) -> tuple[list[str], list[str]]:
+def _events(page: Page) -> tuple[list[str], list[str], list[str]]:
     ev = _EVENTS.get(id(page.context))
     if not ev:
-        return [], []
+        return [], [], []
     tabs = []
     for p in ev["pages"]:
         if p is page:
@@ -78,7 +97,7 @@ def _events(page: Page) -> tuple[list[str], list[str]]:
             tabs.append(p.url)
         except Exception:
             tabs.append("")
-    return tabs, list(ev["downloads"])
+    return tabs, list(ev["downloads"]), list(ev.get("dialogs") or [])
 
 
 def norm(s: str | None) -> str:
@@ -97,6 +116,7 @@ class PageState:
     texts: list[dict[str, Any]] = field(default_factory=list)   # short text elements, ids t1..tn
     new_tabs: list[str] = field(default_factory=list)           # URLs of tabs opened since the test started
     downloads: list[str] = field(default_factory=list)          # file names downloaded since the test started
+    dialogs: list[str] = field(default_factory=list)            # browser dialogs since the test started, with the answer
 
     @property
     def text_norm(self) -> str:
@@ -123,10 +143,10 @@ def capture_state(page: Page) -> PageState:
     for i, t in enumerate(texts, 1):
         t["id"] = f"t{i}"
         t["locator"] = {k: t[k] for k in ("testid", "id", "css") if t.get(k)}
-    tabs, downloads = _events(page)
+    tabs, downloads, dialogs = _events(page)
     return PageState(url=snap.url, title=snap.title, text=_WS.sub(" ", raw).strip(), lines=lines,
                      messages=list(snap.data.get("messages") or []), elements=snap.elements, snapshot=snap,
-                     texts=texts, new_tabs=tabs, downloads=downloads)
+                     texts=texts, new_tabs=tabs, downloads=downloads, dialogs=dialogs)
 
 
 def text_key(t: dict) -> str:
@@ -170,4 +190,5 @@ def diff(before: PageState, after: PageState, *, max_lines: int = 40) -> dict[st
         "final_visible_text": [ln[:160] for ln in after.lines[:150]],
         "new_tabs_opened": after.new_tabs[len(before.new_tabs):][:5],
         "files_downloaded": after.downloads[len(before.downloads):][:5],
+        "dialogs_shown": after.dialogs[len(before.dialogs):][:5],
     }

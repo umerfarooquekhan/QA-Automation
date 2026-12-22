@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from api.deps import get_settings, get_store, run_or_404
+from api.deps import check_job_limit, get_settings, get_store, run_or_404
 from api.routes.control import event_stream
 from api.services.events import EventLog
 from api.services.run_store import ApiStore, oid
@@ -33,6 +33,7 @@ from api.services.secrets import SecretBox, SecretKeyMissing
 from api.services.serialize import utc
 from api.settings import ApiSettings
 from config import DATA_DIR
+from executor.case_input import account_placeholders
 
 router = APIRouter(prefix="/api", tags=["executions"])
 ACTIVE = ["queued", "running", "waiting_human", "stopping"]
@@ -98,6 +99,7 @@ def _out(store: ApiStore, d: dict) -> ExecutionOut:
 def create_execution(run_id: str, body: ExecutionCreate, store: ApiStore = Depends(get_store),
                      settings: ApiSettings = Depends(get_settings)) -> ExecutionOut:
     run = run_or_404(store, run_id)
+    check_job_limit(store, settings)
     q: dict[str, Any] = {"run_id": run_id}
     if body.scope == "plan":
         q["review_status"] = {"$ne": "rejected"}
@@ -108,16 +110,22 @@ def create_execution(run_id: str, body: ExecutionCreate, store: ApiStore = Depen
         if not ids:
             raise HTTPException(status_code=422, detail="Select at least one test case")
         q["_id"] = {"$in": ids}
-    docs = list(store.cases.find(q, {"_id": 1, "requires_login": 1}).sort([("created_at", 1), ("id", 1)]))
+    docs = list(store.cases.find(q, {"_id": 1, "requires_login": 1, "steps.value": 1}).sort([("created_at", 1), ("id", 1)]))
     if not docs:
         raise HTTPException(status_code=422, detail="No test cases to run" + ({"approved": " - approve some first", "plan": " - every case was removed from the plan"}.get(body.scope, "")))
     needs_login = any(d.get("requires_login") for d in docs)
+    # tests of the login page itself type the account too ({{USERNAME}} / {{PASSWORD}}) without "requires_login"
+    types_password = any("{{PASSWORD}}" in account_placeholders(s.get("value") for s in d.get("steps") or [])
+                         for d in docs)
+    has_password = body.password is not None and bool(body.password.get_secret_value())
     encrypted = None
-    if needs_login:
-        if not run.get("username"):
-            raise HTTPException(status_code=422, detail="These tests need a logged-in user, but the run has no test account")
-        if body.password is None or not body.password.get_secret_value():
-            raise HTTPException(status_code=422, detail="Enter the password of the test account to run these tests")
+    if needs_login and not run.get("username"):
+        raise HTTPException(status_code=422, detail="These tests need a logged-in user, but the run has no test account")
+    # Without a test account the tests that type it are not run with empty fields: the executor reports them as
+    # "could not run" (no credit), and the other tests of the plan still run.
+    if run.get("username") and (needs_login or types_password) and not has_password:
+        raise HTTPException(status_code=422, detail="Enter the password of the test account to run these tests")
+    if run.get("username") and has_password:
         try:
             encrypted = SecretBox(settings.secret_key).encrypt(body.password.get_secret_value())
         except SecretKeyMissing as exc:
@@ -129,15 +137,27 @@ def create_execution(run_id: str, body: ExecutionCreate, store: ApiStore = Depen
             Credits(store.db, store.workspace_id).reserve(reserved, "test run", f"running {reserved} tests")
         except NotEnoughCredits as exc:
             raise HTTPException(status_code=402, detail=str(exc)) from None
-    eid = str(store.db["executions"].insert_one({
-        "run_id": run_id, "case_uids": [str(d["_id"]) for d in docs], "status": "queued", "counts": {},
-        "options": {"rerecord": body.rerecord, "workers": body.workers}, "origin": "api",
-        "workspace_id": store.workspace_id, "created_at": _now(),
-        **({"credits_reserved": reserved} if reserved else {}),
-    }).inserted_id)
-    if encrypted:
-        store.secrets.insert_one({"run_id": eid, "password": encrypted, "workspace_id": store.workspace_id,
-                                  "created_at": _now()})
+    # The password is stored BEFORE the job becomes visible to the workers. The other way round a worker could
+    # take the job in between, find no password, fail every login test - and the password, stored a moment
+    # later, would never be deleted.
+    new_id = ObjectId()
+    eid = str(new_id)
+    try:
+        if encrypted:
+            store.secrets.insert_one({"run_id": eid, "password": encrypted, "workspace_id": store.workspace_id,
+                                      "created_at": _now()})
+        store.db["executions"].insert_one({
+            "_id": new_id,
+            "run_id": run_id, "case_uids": [str(d["_id"]) for d in docs], "status": "queued", "counts": {},
+            "options": {"rerecord": body.rerecord, "workers": body.workers}, "origin": "api",
+            "workspace_id": store.workspace_id, "created_at": _now(),
+            **({"credits_reserved": reserved} if reserved else {}),
+        })
+    except Exception:
+        store.secrets.delete_many({"run_id": eid})            # nothing was queued: keep no password ...
+        if reserved:                                          # ... and give the credits back
+            Credits(store.db, store.workspace_id).grant(reserved, "Returned: the test run could not be queued")
+        raise
     return _out(store, _exec_or_404(store, eid))
 
 
@@ -171,6 +191,8 @@ def results(eid: str, store: ApiStore = Depends(get_store)) -> list[dict]:
         out.append({
             "case_uid": d["case_uid"], "case_id": d["case_id"], "title": d["title"], "expected": d["expected"],
             "status": d["status"], "mode": d["mode"], "reason": d.get("reason", ""), "actual": d.get("actual", ""),
+            "cause": d.get("cause"), "fix": d.get("fix") or "",      # where the report says to fix it
+            "evidence_deleted": bool(d.get("evidence_deleted")),     # video / trace / screenshots removed after the retention time
             "duration_s": d.get("duration_s", 0), "llm_calls": d.get("llm_calls", 0), "timings": d.get("timings") or {},
             "started_at": utc(d.get("started_at")),
             "checks": [{"text": _describe(a["assertion"]), "passed": a["passed"], "actual": a.get("actual", "")}

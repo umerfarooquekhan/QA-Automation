@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from api.routes import executions as exec_routes
 from api.services.run_store import TABS, ApiStore, now, oid
 from api.services.serialize import _host, case_detail
+from core import netguard
 from generation.schema import GeneratedTestCase
 
 MAX_TEXT = 400
@@ -22,6 +23,10 @@ SHOW_TABS = ("all", "plan", "guessed", "removed")
 RESULT_GROUPS = {"passed": {"passed"}, "failed": {"failed", "needs_review"}, "could_not_run": {"error", "blocked"}}
 STATUS_WORD = {"passed": "passed", "failed": "failed", "needs_review": "failed (not confirmed)",
                "error": "could not run", "blocked": "could not run"}
+
+
+WHERE_TO_FIX = {"app": "the app (likely a real bug)", "test": "the test (its steps or expected result are wrong)",
+                "setup": "the setup (test account, login, captcha, the run itself)", "unclear": "not clear from the evidence"}
 
 
 class ToolError(ValueError):
@@ -173,7 +178,9 @@ class ToolBox:
         for d in self.store.db["executions"].find(q).sort("created_at", -1).limit(max(1, min(int(limit), 10))):
             counts = d.get("counts") or {}
             out.append({"execution_id": str(d["_id"]), "run_id": d.get("run_id"), "status": d.get("status"),
-                        "created_at": _iso(d.get("created_at")), "total": d.get("total", 0), "done": d.get("done", 0),
+                        "created_at": _iso(d.get("created_at")),
+                        # the document has no "total" / "done": they follow from its tests and their results
+                        "total": len(d.get("case_uids") or []), "done": sum(counts.values()),
                         **{g: sum(counts.get(k, 0) for k in ks) for g, ks in RESULT_GROUPS.items()}})
         return out
 
@@ -191,6 +198,9 @@ class ToolBox:
                 "uid": r["case_uid"], "id": r["case_id"], "title": _cut(r["title"], 160),
                 "result": STATUS_WORD.get(r["status"], r["status"]), "how": r["mode"],
                 "reason": _cut(r["reason"]), "what_the_app_did": _cut(r["actual"]), "expected": _cut(r["expected"]),
+                # the same "where to fix it" the Report page shows, so the assistant and the report agree
+                **({"report_says_fix_in": WHERE_TO_FIX.get(r.get("cause") or "unclear", WHERE_TO_FIX["unclear"]),
+                    "report_suggested_fix": _cut(r.get("fix"), 300)} if r["status"] != "passed" else {}),
                 "checks": [f"{'PASS' if c['passed'] else 'FAIL'}: {_cut(c['text'], 160)}"
                            + (f" (actual: {_cut(c['actual'], 120)})" if c.get("actual") and not c["passed"] else "")
                            for c in r["checks"][:8]],
@@ -227,6 +237,9 @@ class ToolBox:
         page_url = (page_url or run.get("start_url") or "").strip()
         if page_url and not page_url.startswith(("http://", "https://")):
             raise ToolError("page_url must be a full URL of the tested site")
+        # a test opens its page_url in the agent's browser: only pages of the site this run explored
+        if page_url and not netguard.same_site(page_url, run.get("start_url") or ""):
+            raise ToolError(f"page_url must be a page of the tested site ({_host(run.get('start_url') or '')})")
         try:
             case = GeneratedTestCase.model_validate({
                 "title": title, "type": type, "priority": priority, "preconditions": preconditions or [],

@@ -279,6 +279,7 @@ _SNAPSHOT_JS = r"""
       id: 'e' + (elements.length + 1),
       tag, type, role, name,
       vlabel: visualLabel(el, name, role) || null,
+      vtext: ((el.innerText || el.value || '') + '').replace(/\s+/g, ' ').trim().slice(0, 60) || null,   // text a person SEES on it (null: icon only)
       href: (tag === 'a' && el.getAttribute('href')) ? el.href : null,
       attrs,
       region: regionOrTop(el),

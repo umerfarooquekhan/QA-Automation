@@ -66,18 +66,19 @@ export function ExecutionListPage() {
         actions={
           latest.data ? (
             <RunTestsDialog runId={latest.data.id} scope="plan" count={inPlan}
-              trigger={<Button variant="primary" disabled={!inPlan || isActive(latest.data.status)}><Play aria-hidden="true" />Run all ({inPlan})</Button>} />
+              trigger={<Button variant="primary" disabled={!inPlan || isActive(latest.data.status)} title={`Runs the test plan of ${latest.data.host}`}><Play aria-hidden="true" />Run all ({inPlan}) on {latest.data.host}</Button>} />
           ) : null
         }
       />
       {latest.data && !inPlan ? (
         <Card padding="sm" role="status">
           <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-muted">
-            <span>The test plan of the latest run is empty.</span>
+            <span>The test plan of {latest.data.host} is empty.</span>
             <Button variant="ghost" asChild><Link to={`/runs/${latest.data.id}/cases`}>Open the test plan</Link></Button>
           </div>
         </Card>
       ) : null}
+      {project.isError || latest.isError ? <ErrorState error={latest.error ?? new Error("The latest test plan could not be loaded.")} onRetry={() => latest.refetch()} /> : null}
       {list.isError ? <ErrorState error={list.error} onRetry={() => list.refetch()} /> : null}
       {list.isLoading ? <Skeleton className="h-48" /> : null}
       {list.data && list.data.length === 0 ? (
@@ -136,6 +137,7 @@ function HumanStepCard({ ex }: { ex: Execution }) {
           <Button loading={skip.isPending} onClick={() => skip.mutate()}>Skip</Button>
         </div>
       </div>
+      {cont.isError || skip.isError ? <div className="mt-3"><ErrorState error={cont.error ?? skip.error} /></div> : null}
       <div className="mt-4"><LiveBrowser liveKey={h.live_key ?? `exec-${ex.id}-0`} active interactive /></div>
     </Card>
   );
@@ -204,6 +206,7 @@ function ResultDetail({ r, runId }: { r: ExecResult; runId: string }) {
           <a href={r.final_screenshot} target="_blank" rel="noreferrer"><img src={r.final_screenshot} alt="Final page of this test" className="block max-h-80 w-full rounded-[var(--radius-control)] border border-line object-cover object-top" /></a>
         </figure>
       ) : null}
+      {r.evidence_deleted ? <p className="m-0 text-[13px] text-muted">The video, trace and screenshots of this test were deleted after the storage period. The result and its checks are kept.</p> : null}
       {r.video ? (
         <div className="mt-4">
           <div className="mb-2 flex items-center gap-1.5 text-xs font-[650] tracking-[0.04em] text-faint uppercase"><Film className="size-3.5" aria-hidden="true" />Video</div>
@@ -234,9 +237,10 @@ export function ExecutionDetailPage() {
   const events = useExecutionEvents(executionId, Boolean(ex));
   const now = useNow(active);
   const [selected, setSelected] = useState<string | null>(null);
+  useEffect(() => setSelected(null), [executionId]); // another test run: its own first result, not the old selection
   const stop = useMutation({ mutationFn: () => api.stopExecution(executionId), onSuccess: () => qc.invalidateQueries({ queryKey: ["execution", executionId] }) });
   const v = ex ? runStatusView(ex.status, ex.stopped_reason) : null;
-  useHeader([{ label: "Execution", to: "/execution" }, { label: `Execution ${shortId(executionId)}` }], v ? <Pill tone={v.tone} icon={v.icon}>{v.label}</Pill> : null, [v?.label]);
+  useHeader([{ label: "Execution", to: "/execution" }, { label: `Execution ${shortId(executionId)}` }], v ? <Pill tone={v.tone} icon={v.icon}>{v.label}</Pill> : null, [v?.label], ex?.host);
 
   const items = results.data ?? [];
   useEffect(() => {
@@ -274,7 +278,8 @@ export function ExecutionDetailPage() {
           <CountPills counts={ex.counts} />
         </div>
       </Card>
-      {ex.status === "queued" ? <Card padding="md" role="status"><Spinner label="Queued: the worker starts it in a few seconds (check Settings if nothing happens)." /></Card> : null}
+      {stop.isError ? <ErrorState error={stop.error} /> : null}
+      {ex.status === "queued" ? <Card padding="md" role="status"><Spinner label="Queued: it starts in a few seconds, as soon as a browser is free." /></Card> : null}
       {ex.human ? <HumanStepCard ex={ex} /> : null}
       {active && !ex.human ? (
         <Card>

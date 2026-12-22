@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from executor.assertions import NO_CHANGE_RE, evaluate, guard
+from executor.assertions import NO_CHANGE_RE, evaluate, expects_no_change, guard
 from executor.models import Assertion
 from executor.state import PageState
 
@@ -41,6 +41,22 @@ def test_text_that_was_already_there_still_proves_nothing():
 ])
 def test_no_change_wording(expected, match):
     assert bool(NO_CHANGE_RE.search(expected)) is match
+
+
+@pytest.mark.parametrize("expected,no_change", [
+    ("All records remain listed and the URL does not change", True),
+    ("The list still shows every candidate", True),
+    ("The user stays on the login page.", True),
+    ("Nothing happens and the user stays on the page.", True),
+    ("The field stays empty.", True),
+    # "stays on the page" is about the address: these expect something NEW, so a dead button must not pass them
+    ("An error message is shown and the user stays on the login page.", False),
+    ("The user remains on the page and a validation message appears.", False),
+    ("The form is saved and the user stays on the page.", False),
+    ("A success message is shown and the employee is saved", False),
+])
+def test_expects_no_change(expected, no_change):
+    assert expects_no_change(expected) is no_change
 
 
 def test_no_change_passes_only_when_page_really_stayed_the_same():

@@ -18,7 +18,7 @@ from executor.state import PageState, describe_text_el, diff
 TYPES = {
     "url_path_equals", "url_contains", "url_unchanged", "text_visible", "text_not_visible", "element_visible",
     "element_not_visible", "element_text_contains", "element_enabled", "element_disabled", "element_value_equals",
-    "element_type_equals", "element_text_equals", "link_href_contains", "new_tab_opened", "file_downloaded",
+    "element_type_equals", "element_text_equals", "link_href_contains", "new_tab_opened", "file_downloaded", "dialog_shown",
 }
 
 
@@ -57,6 +57,15 @@ def _bind(raw: dict, final: PageState) -> tuple[Optional[Assertion], Optional[st
     return a, None
 
 
+def _action_line(step: RecordedStep, values: Values) -> str:
+    """The step as the judge reads it. A value that ended up empty is said in words: the recorded step keeps
+    the placeholder ("= '{{USERNAME}}'"), which reads as if the field had been filled."""
+    line = step.describe()
+    if step.action == "fill" and not (values.resolve(step.value) or ""):
+        line += "   <- NOTHING was typed: this field was left EMPTY"
+    return line
+
+
 def judge(llm: Any, case: ExecCase, steps: list[RecordedStep], before: PageState, final: PageState,
           values: Values, *, model: Optional[str] = None) -> Verdict:
     evidence = judge_payload(diff(before, final))
@@ -65,7 +74,7 @@ def judge(llm: Any, case: ExecCase, steps: list[RecordedStep], before: PageState
         evidence, page = evidence.replace(s, "{{PASSWORD}}"), page.replace(s, "{{PASSWORD}}")
     prompt = JUDGE_USER.format(
         title=case.title, expected=case.expected,
-        actions="\n".join(f"{i + 1}. {s.describe()}" for i, s in enumerate(steps)) or "(none - the test only looks at the page)",
+        actions="\n".join(f"{i + 1}. {_action_line(s, values)}" for i, s in enumerate(steps)) or "(none - the test only looks at the page)",
         evidence=evidence, page=page,
     )
     reply = llm.chat_json([{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": prompt}],

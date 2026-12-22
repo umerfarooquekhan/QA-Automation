@@ -135,6 +135,7 @@ class RunOut(BaseModel):
     human: Optional[HumanStep]
     stop_requested: bool
     has_screenshot: bool
+    login_wall: bool = False      # the start page was a login page and no test account was given
 
 
 class PageOut(BaseModel):
@@ -266,7 +267,9 @@ class Overview(BaseModel):
 
 
 class Health(BaseModel):
-    mongo: bool
-    llm_key_configured: bool
-    secret_key_configured: bool
+    """worker_online is for everyone (the app says when runs are queued). The rest describes the server
+    itself and is only sent to the operator (see api/deps.is_operator)."""
     worker_online: bool
+    mongo: Optional[bool] = None
+    llm_key_configured: Optional[bool] = None
+    secret_key_configured: Optional[bool] = None

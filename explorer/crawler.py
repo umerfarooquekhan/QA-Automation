@@ -20,12 +20,14 @@ import re
 import time
 import traceback
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from config import DATA_DIR
 from core.blockers import detect_blocker
 from core.browser import BrowserSession
+from core.netguard import same_site_family
 from core.human_gate import PollingHumanGate
 from core.llm_client import LLMError
 from core.vision import describe_page, dismiss_consent
@@ -42,6 +44,8 @@ from storage.store import Store
 
 _LOGIN_LINK_RE = re.compile(r"^\s*(log ?in|sign ?in)\b", re.I)
 _LOGIN_WORDS_RE = re.compile(r"log ?in|sign ?in", re.I)
+# "Sign in with Google" is somebody else's login page: the test account is never typed there
+_OTHER_LOGIN_RE = re.compile(r"\b(with|via|using|google|facebook|apple|github|gitlab|microsoft|twitter|linkedin|sso|saml)\b", re.I)
 _DONE_STATUSES = {"generated", "skipped", "failed", "blocked"}
 
 
@@ -84,6 +88,13 @@ class CrawlConfig:
     max_public_pages: int = 8       # public (pre-login) pages linked from the start/login page
     retry_failed: bool = False      # with run_id: pages that failed earlier are tried again
     model: Optional[str] = None
+    # The browser class of THIS run (the worker gives one that streams to this run's live view). It travels with
+    # the run's own config: runs of different users run side by side in threads, and anything shared between
+    # them (a module global) would show one user's browser in another user's live view.
+    session_class: Optional[type] = None
+    # The user's own never-click words for this site. They are ENFORCED while exploring (no link or control with
+    # such a label is followed or clicked); before, they were only a sentence in the AI's prompt.
+    never_click: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -121,6 +132,7 @@ class _Crawl:
         self.llm_failures = 0
         self.seen_chrome: set[str] = set()   # header/footer/menu controls already covered on earlier pages
         self.login_redirects = 0
+        self.site_url = cfg.start_url     # the tested site (set to where the start URL really lands)
         self.handoffs: list[str] = []
         self.login_route: Optional[str] = None
         self.requires_login = False
@@ -313,6 +325,7 @@ class _Crawl:
                                                       "next": 1, "page_name": res.page_name})
         entry["titles"] += [c.title for c in res.cases]
         entry["next"] = max([entry["next"]] + [int(c.id.rsplit("_", 1)[1]) + 1 for c in res.cases if c.id.rsplit("_", 1)[1].isdigit()])
+        self._keep_host(res.cases, snap.url)
         self.store.save_test_cases(self.run_id, res.cases)
         self.store.upsert_page(
             self.run_id, fp.key, status="generated", title=snap.title, page_name=res.page_name,
@@ -359,14 +372,15 @@ class _Crawl:
     def queue_links(self, snap: PageSnapshot, depth: int, bs: Optional[BrowserSession] = None) -> int:
         if depth + 1 > self.cfg.max_depth:
             return 0
-        links = discover_links(snap.data, snap.url)
+        links = discover_links(snap.data, snap.url, self.cfg.never_click)
         n_direct = len(links)
         is_login_page = any(e.get("role") == "password" for e in snap.elements)
         if bs is not None and self.cfg.click_discovery and not is_login_page:
             try:
                 links += discover_by_clicking(
                     bs, snap, max_clicks=self.cfg.max_clicks_per_page,
-                    known_urls={l["url"] for l in links}, avoid_path=self.login_route, note=self.info)
+                    known_urls={l["url"] for l in links}, avoid_path=self.login_route, note=self.info,
+                    never_click=self.cfg.never_click)
             except Exception as exc:
                 self.info(f"click discovery failed on {snap.url}: {type(exc).__name__}")
         added = 0
@@ -375,6 +389,26 @@ class _Crawl:
                 added += 1
         self.info(f"links: {n_direct} direct + {len(links) - n_direct} found by clicking -> {added} new page types queued")
         return added
+
+    def _left_site(self, bs: BrowserSession) -> Optional[str]:
+        """The host the browser ended on, when that is ANOTHER website (a link that redirects away: a payment
+        page, a help centre, a social login). Such a page is not explored: it is not the user's site, it would
+        cost a credit, and its links would lead the crawl further away."""
+        url = bs.page.url
+        return None if same_site_family(url, self.site_url) else (urlsplit(url).netloc or url)
+
+    def _keep_host(self, cases: list, page_url: str) -> None:
+        """Tests open their page as {{BASE_URL}}/path, and {{BASE_URL}} is the address the run started at. A page
+        on a sub-domain (start: example.com, page: app.example.com/dashboard) would be opened on the wrong host,
+        so its tests get the page's full address instead."""
+        page, start = urlsplit(page_url), urlsplit(self.cfg.start_url)
+        if (page.scheme, page.netloc.lower()) == (start.scheme, start.netloc.lower()):
+            return
+        origin = f"{page.scheme}://{page.netloc}"
+        for c in cases:
+            for st in c.steps:
+                if st.action == "navigate" and (st.value or "").startswith("{{BASE_URL}}"):
+                    st.value = origin + st.value[len("{{BASE_URL}}"):]
 
     def mark_done(self, url: str) -> None:
         """Register a page in the frontier as done so it is never queued again."""
@@ -392,6 +426,7 @@ class _Crawl:
                 raise RuntimeError(BLOCKS_AUTOMATION)
             raise RuntimeError("a human step on the start page was not completed in time")
         snap = self._snapshot(bs)
+        self.site_url = snap.url          # "example.com" that lands on "www.example.com/en/": that is the site
         form = find_login_form(snap.elements)
         on_login_page = bool(form and (form.password or _LOGIN_WORDS_RE.search(
             snap.title + " " + " ".join(h["text"] for h in snap.data["headings"]))))
@@ -399,6 +434,11 @@ class _Crawl:
         self.process(snap, depth=0, parent_url=None, bs=bs)
         self.mark_done(snap.url)
         if not cfg.credentials:
+            if on_login_page:
+                # tell the user why so little was explored, instead of a silent "completed" with one page
+                self.info("The start page is a login page and no test account was given: only the pages in front "
+                          "of the login can be explored. Add a test account to reach the rest of the site.")
+                self.store.update_run(self.run_id, login_wall=True)
             self.queue_links(snap, 0, bs)
             return None
         public = self._public_candidates(snap, bs)      # while we are still on this page
@@ -406,7 +446,9 @@ class _Crawl:
             self.public_pages(bs, public, snap.url)
             return snap.url
 
-        link = next((e for e in snap.elements if e.get("href") and _LOGIN_LINK_RE.search(e.get("name") or "")), None)
+        link = next((e for e in snap.elements if e.get("href") and _LOGIN_LINK_RE.search(e.get("name") or "")
+                     and not _OTHER_LOGIN_RE.search(e.get("name") or "")
+                     and same_site_family(e["href"], self.site_url)), None)
         if not link:
             self.info("No login page found from the start URL - crawling public pages only.")
             self.queue_links(snap, 0, bs)
@@ -420,16 +462,17 @@ class _Crawl:
         lsnap = self._snapshot(bs)
         self.process(lsnap, depth=1, parent_url=snap.url, bs=bs)
         self.mark_done(lsnap.url)
-        public += [l for l in discover_links(lsnap.data, lsnap.url) if l["url"] not in {p["url"] for p in public}]
+        public += [l for l in discover_links(lsnap.data, lsnap.url, self.cfg.never_click) if l["url"] not in {p["url"] for p in public}]
         self.public_pages(bs, public, snap.url)
         return lsnap.url
 
     def _public_candidates(self, snap: PageSnapshot, bs: BrowserSession) -> list[dict]:
-        links = discover_links(snap.data, snap.url)
+        links = discover_links(snap.data, snap.url, self.cfg.never_click)
         if self.cfg.click_discovery and not any(e.get("role") == "password" for e in snap.elements):
             try:
                 links += discover_by_clicking(bs, snap, max_clicks=self.cfg.max_clicks_per_page,
-                                              known_urls={l["url"] for l in links}, avoid_path=None, note=self.info)
+                                              known_urls={l["url"] for l in links}, avoid_path=None, note=self.info,
+                                              never_click=self.cfg.never_click)
             except Exception as exc:
                 self.info(f"click discovery failed on {snap.url}: {type(exc).__name__}")
         return links
@@ -449,6 +492,10 @@ class _Crawl:
             try:
                 self.info(f"Opening public page {item['url']}")
                 bs.goto(item["url"])
+                away = self._left_site(bs)
+                if away:
+                    self._skip_not_page(item, 1, f"leads to another website ({away})")
+                    continue
                 ct = self._not_a_page(bs)
                 if ct:
                     self._skip_not_page(item, 1, f"not a web page ({ct})")
@@ -496,6 +543,10 @@ class _Crawl:
             try:
                 self.info(f"Opening {url}  (depth {depth})")
                 self._open(bs, url)
+                away = self._left_site(bs)
+                if away:
+                    self._skip_not_page(item, depth, f"leads to another website ({away})")
+                    continue
                 ct = self._not_a_page(bs)
                 if ct:
                     self._skip_not_page(item, depth, f"not a web page ({ct})")
@@ -562,7 +613,7 @@ class _Crawl:
 
         reason = "finished"
         try:
-            with BrowserSession(headless=cfg.headless) as bs:
+            with (cfg.session_class or BrowserSession)(headless=cfg.headless) as bs:
                 if not resume:
                     login_url = self.pre_login(bs)
                     if login_url:
@@ -572,8 +623,13 @@ class _Crawl:
                         reason = "login_failed"
                     elif not resume:
                         landing = bs.page.url
-                        if not store.add_frontier(self.run_id, landing, 0):
-                            pass  # landing page already in the queue
+                        # The page after login is where the logged-in part of the site starts. Often it has the
+                        # address of a page already explored as a visitor (the start page, or a login page that
+                        # now shows the dashboard): that one is "done", so it has to be put back in the queue,
+                        # or the crawl would end here with nothing from behind the login.
+                        if same_site_family(landing, self.site_url) and not store.add_frontier(self.run_id, landing, 0):
+                            store.requeue_frontier(self.run_id, landing, 0)
+                            self.info("The page after login was seen before as a visitor: exploring it again, logged in.")
                 if reason != "login_failed":
                     reason = self.loop(bs)
         except Exception as exc:

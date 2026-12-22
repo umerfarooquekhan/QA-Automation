@@ -47,7 +47,8 @@ def test_everything_needs_login_but_health(app_clients):
         assert c.get(path).status_code == 401
     assert c.post("/api/runs", json=VALID_RUN).status_code == 401
     assert c.get("/api/health").status_code == 200
-    assert c.get("/api/auth/config").json() == {"auth_required": True, "free_credits": 100}
+    assert c.get("/api/auth/config").json() == {"auth_required": True, "free_credits": 100,
+                                                 "email_verification": False}
     assert c.get("/api/auth/me").status_code == 401
 
 
@@ -157,5 +158,6 @@ def test_running_tests_costs_one_credit_per_test(app_clients, store):
 
 
 def test_accounts_off_works_as_before(client):
-    assert client.get("/api/auth/me").json() == {"auth_required": False, "user": None, "credits": None}
+    assert client.get("/api/auth/me").json() == {"auth_required": False, "user": None, "credits": None,
+                                                 "is_operator": True, "email_verified": True}
     assert client.post("/api/runs", json=VALID_RUN).status_code == 201

@@ -92,6 +92,15 @@ class Store:
         except DuplicateKeyError:
             return False
 
+    def requeue_frontier(self, run_id: str, url: str, depth: int = 0) -> bool:
+        """Visit a page AGAIN that was already done (the page after login is often the start page, which was
+        explored before as a visitor). True if it is pending now."""
+        res = self.frontier.update_one(
+            {"run_id": run_id, "route": route_template(url), "status": {"$ne": "in_progress"}},
+            {"$set": {"status": "pending", "url": url, "depth": depth, "created_at": _now()},
+             "$unset": {"error": "", "finished_at": ""}})
+        return res.matched_count > 0 or self.add_frontier(run_id, url, depth)
+
     def claim_next_frontier(self, run_id: str) -> Optional[dict]:
         """Atomically take the next pending URL (shallowest first, then oldest)."""
         return self.frontier.find_one_and_update(

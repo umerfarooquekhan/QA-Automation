@@ -17,7 +17,7 @@ function useChatContext(): { ctx: ChatContext; suggestions: string[] } {
   return useMemo(() => {
     const plan = matchPath("/runs/:runId/cases", pathname);
     const live = matchPath("/runs/:runId", pathname);
-    const exec = matchPath("/executions/:executionId", pathname);
+    const exec = matchPath("/executions/:executionId", pathname) ?? matchPath("/reports/:executionId", pathname);
     if (exec) {
       return {
         ctx: { page: "an execution's results", execution_id: exec.params.executionId },
@@ -288,13 +288,13 @@ export function AssistantWidget() {
     <>
       {open ? (
         <section
-          aria-label="QA Assistant"
+          aria-label="Proofrun assistant"
           className="fixed right-3 bottom-[84px] z-40 flex h-[min(660px,calc(100dvh-108px))] w-[min(420px,calc(100vw-24px))] flex-col overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface shadow-[0_18px_50px_-12px_rgba(17,17,16,0.28)] sm:right-5"
         >
           <header className="flex items-center gap-3 border-b border-line px-4 py-3">
             <AssistantLogo size={34} />
             <div className="min-w-0 flex-1">
-              <h2 className="m-0 text-[14.5px] font-[650]">QA Assistant</h2>
+              <h2 className="m-0 text-[14.5px] font-[650]">Proofrun assistant</h2>
               <p className="m-0 truncate text-xs text-faint">Reads your runs, test plan and results</p>
             </div>
             <Button size="icon" variant="ghost" aria-label="New chat" title="New chat" disabled={!messages.length || reset.isPending} onClick={() => reset.mutate()}>
@@ -345,7 +345,7 @@ export function AssistantWidget() {
           <div className="border-t border-line px-3 py-3">
             {!available ? (
               <p className="m-0 px-1 text-[12.5px] text-muted">
-                The assistant needs an AI key. Add <code className="rounded bg-track px-1 font-mono">DEEPSEEK_API_KEY</code> to <code className="rounded bg-track px-1 font-mono">.env</code> and restart the API.
+                The assistant is not available right now. Your tests and results are not affected.
               </p>
             ) : (
               <div className="flex items-end gap-2 rounded-[12px] border border-line-strong bg-surface px-3 py-2 focus-within:border-ink">

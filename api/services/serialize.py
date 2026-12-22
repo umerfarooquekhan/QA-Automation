@@ -56,6 +56,7 @@ def run_out(run: dict, counters: dict, has_password: bool) -> RunOut:
         human=HumanStep(**{**human, "since": utc(human.get("since"))}) if human else None,
         stop_requested=bool((run.get("control") or {}).get("stop")),
         has_screenshot=bool(run.get("screenshot")),
+        login_wall=bool(run.get("login_wall")) and not run.get("username"),
     )
 
 

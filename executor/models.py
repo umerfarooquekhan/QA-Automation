@@ -17,7 +17,7 @@ AssertionType = Literal[
     "text_visible", "text_not_visible",
     "element_visible", "element_not_visible", "element_text_contains",
     "element_enabled", "element_disabled", "element_value_equals", "element_type_equals", "element_text_equals",
-    "link_href_contains", "new_tab_opened", "file_downloaded",
+    "link_href_contains", "new_tab_opened", "file_downloaded", "dialog_shown",
 ]
 Status = Literal["passed", "failed", "needs_review", "error", "blocked"]
 Mode = Literal["ai", "replay", "healed"]
@@ -85,6 +85,7 @@ class Assertion(BaseModel):
             "link_href_contains": f"{el} links to an address containing {self.value!r}",
             "new_tab_opened": f"a new tab opened" + (f" with {self.value!r} in its address" if self.value else ""),
             "file_downloaded": f"a file was downloaded" + (f" ({self.value!r})" if self.value else ""),
+            "dialog_shown": "a browser dialog was shown" + (f" with the text {self.value!r}" if self.value else ""),
         }[self.type]
 
 

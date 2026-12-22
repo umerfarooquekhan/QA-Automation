@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { ErrorState } from "@/components/ui/states";
 import { api } from "@/lib/api";
+import { useMe } from "@/lib/auth";
 
 type Props = {
   runId: string;
@@ -43,6 +44,9 @@ export function RunTestsDialog({ runId, scope, caseUids, count, trigger, open: o
     },
   });
   const user = run.data?.username_masked;
+  const me = useMe();
+  const credits = me.data?.credits ?? null; // null: no credit limit on this server
+  const short = credits !== null && count > credits;
 
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -69,11 +73,16 @@ export function RunTestsDialog({ runId, scope, caseUids, count, trigger, open: o
             }}
           >
             {user ? (
-              <Field label={`Password of the test account (${user})`} hint="Needed for tests behind the login. Kept encrypted only while the tests run.">
+              <Field label={`Password of the test account (${user})`} hint="Needed for tests that log in or run behind the login. Kept encrypted only while the tests run.">
                 {({ id, describedBy }) => (
                   <Input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" aria-describedby={describedBy} />
                 )}
               </Field>
+            ) : run.data ? (
+              <p className="m-0 rounded-[var(--radius-control)] border border-banner-line bg-banner-bg px-3 py-2.5 text-[13px] text-banner-fg">
+                This run has no test account. Tests that type the test account are not run with empty fields: they come back as
+                {" "}<span className="font-[650]">Could not run</span> and cost no credit.
+              </p>
             ) : null}
             <Field label="Tests at the same time" hint="Each test gets its own clean browser.">
               {({ id, describedBy }) => (
@@ -84,10 +93,17 @@ export function RunTestsDialog({ runId, scope, caseUids, count, trigger, open: o
               <input type="checkbox" checked={rerecord} onChange={(e) => setRerecord(e.target.checked)} className="mt-0.5 size-[18px] shrink-0 cursor-pointer accent-ink" />
               <span><span className="font-[650]">Learn again</span> - forget the saved recordings and let the AI redo every test (slower).</span>
             </label>
+            {credits !== null ? (
+              <p className={short ? "m-0 text-[13px] font-semibold text-danger-fg" : "m-0 text-[13px] text-muted"} role={short ? "alert" : undefined}>
+                {short
+                  ? `This needs up to ${count} credits and you have ${credits}. Untick some tests, or run fewer at once.`
+                  : `Uses up to ${count} ${count === 1 ? "credit" : "credits"} of your ${credits}. A test that could not run costs nothing.`}
+              </p>
+            ) : null}
             {start.isError ? <ErrorState error={start.error} /> : null}
             <div className="flex justify-end gap-2.5">
               <Dialog.Close asChild><Button>Cancel</Button></Dialog.Close>
-              <Button type="submit" variant="primary" loading={start.isPending}>
+              <Button type="submit" variant="primary" loading={start.isPending} disabled={short}>
                 <Play aria-hidden="true" />
                 Run tests
               </Button>

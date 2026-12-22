@@ -5,7 +5,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
-from api.deps import get_settings, get_store, run_or_404
+from api.deps import check_job_limit, get_settings, get_store, run_or_404
+from api.routes.sites import site_status
 from api.schemas import Estimate, PageOut, RunCreate, RunListItem, RunOut, RunStatus
 from api.services.export import cases_csv
 from api.services.run_store import ApiStore
@@ -13,6 +14,7 @@ from api.services.credits import Credits, NotEnoughCredits
 from api.services.secrets import SecretBox, SecretKeyMissing
 from api.services.serialize import run_list_item, run_out
 from api.settings import ApiSettings
+from core import netguard
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
@@ -24,6 +26,15 @@ def _run_out(store: ApiStore, run: dict) -> RunOut:
 
 @router.post("", status_code=201, response_model=RunOut)
 def create_run(body: RunCreate, store: ApiStore = Depends(get_store), settings: ApiSettings = Depends(get_settings)) -> RunOut:
+    problem = netguard.url_problem(body.url)       # never localhost / an internal address (see core/netguard.py)
+    if problem:
+        raise HTTPException(status_code=422, detail=[{"loc": ["body", "url"], "msg": problem[:1].upper() + problem[1:] + ".",
+                                                      "type": "value_error"}])
+    # the agent logs in, fills forms and clicks: only on a site this workspace confirmed as its own
+    site = site_status(store, settings, body.url)
+    if not site.verified:
+        raise HTTPException(status_code=403, detail=f"Confirm that {site.host} is your site before exploring it.")
+    check_job_limit(store, settings)
     encrypted = None
     if body.password is not None:
         try:
@@ -38,17 +49,22 @@ def create_run(body: RunCreate, store: ApiStore = Depends(get_store), settings: 
             Credits(store.db, store.workspace_id).reserve(reserved, "exploration", f"exploring {body.url}")
         except NotEnoughCredits as exc:
             raise HTTPException(status_code=402, detail=str(exc)) from None
-    run_id = store.create_queued_run({
-        "start_url": body.url,
-        "environment": body.environment,
-        "staging_confirmed": True,
-        "username": body.username,
-        "business_context": body.business_context,
-        "never_touch": body.never_touch,
-        "limits": body.limits.model_dump(),
-        "options": body.options.model_dump(),
-        **({"credits_reserved": reserved} if reserved else {}),
-    }, encrypted)
+    try:
+        run_id = store.create_queued_run({
+            "start_url": body.url,
+            "environment": body.environment,
+            "staging_confirmed": True,
+            "username": body.username,
+            "business_context": body.business_context,
+            "never_touch": body.never_touch,
+            "limits": body.limits.model_dump(),
+            "options": body.options.model_dump(),
+            **({"credits_reserved": reserved} if reserved else {}),
+        }, encrypted)
+    except Exception:
+        if reserved:      # nothing was queued: the credits taken a moment ago go back
+            Credits(store.db, store.workspace_id).grant(reserved, "Returned: the exploration could not be queued")
+        raise
     return _run_out(store, store.get_run_ws(run_id))
 
 

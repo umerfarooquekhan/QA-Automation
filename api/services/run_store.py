@@ -90,10 +90,17 @@ class ApiStore(Store):
             "workspace_id": self.workspace_id,
             "created_at": now(),
         }
-        run_id = str(self.runs.insert_one(doc).inserted_id)
-        if encrypted_password:
-            self.secrets.insert_one({"run_id": run_id, "password": encrypted_password,
-                                     "workspace_id": self.workspace_id, "created_at": now()})
+        # the password first, the job second: a worker never sees a queued run whose password is not there yet
+        doc["_id"] = ObjectId()
+        run_id = str(doc["_id"])
+        try:
+            if encrypted_password:
+                self.secrets.insert_one({"run_id": run_id, "password": encrypted_password,
+                                         "workspace_id": self.workspace_id, "created_at": now()})
+            self.runs.insert_one(doc)
+        except Exception:
+            self.secrets.delete_many({"run_id": run_id})
+            raise
         return run_id
 
     def get_run_ws(self, run_id: str) -> Optional[dict]:

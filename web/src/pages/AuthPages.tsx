@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Camera, Check, Eye, EyeOff, Lock, Mail, ShieldCheck, TriangleAlert, User, UserRoundCheck } from "lucide-react";
-import { useEffect, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
 import { ApiError, api } from "@/lib/api";
 import { useMe } from "@/lib/auth";
@@ -8,7 +8,9 @@ import { cn } from "@/lib/cn";
 
 /** Only paths inside the app: never send the user to another site after logging in. */
 function safeNext(next: string | null) {
-  return next && next.startsWith("/") && !next.startsWith("//") && !/^\/(login|signup)/.test(next) ? next : "/";
+  // a browser reads a backslash like "/", so "/" + backslash + "evil.com" would leave the site: none allowed
+  const inside = Boolean(next) && /^\/(?!\/)[^\\\u0000-\u001f]*$/.test(next!);
+  return inside && !/^\/(login|signup|verify-email)/.test(next!) ? next! : "/";
 }
 
 function Logo({ dark = false }: { dark?: boolean }) {
@@ -378,7 +380,8 @@ export function SignupPage() {
       subtitle={
         free > 0 ? (
           <>
-            Start with <span className="font-semibold text-ink">{free} free credits</span>. No card needed. 1 credit is 1 page explored or 1 test run.
+            {config.data?.email_verification ? "Confirm your email and start with " : "Start with "}
+            <span className="font-semibold text-ink">{free} free credits</span>. No card needed. 1 credit is 1 page explored or 1 test run.
           </>
         ) : (
           "Test your web app before every release."
@@ -412,10 +415,110 @@ export function SignupPage() {
         </SubmitButton>
         <p className="m-0 text-center text-xs leading-relaxed text-faint">
           By creating an account you agree to the{" "}
-          <a href="/landing/#terms" className="text-muted underline underline-offset-2">Terms</a> and{" "}
-          <a href="/landing/#privacy" className="text-muted underline underline-offset-2">Privacy Policy</a>.
+          <a href="/landing/terms.html" target="_blank" rel="noreferrer" className="text-muted underline underline-offset-2">Terms</a> and{" "}
+          <a href="/landing/privacy.html" target="_blank" rel="noreferrer" className="text-muted underline underline-offset-2">Privacy Policy</a>.
         </p>
       </form>
+    </AuthLayout>
+  );
+}
+
+/** Logged in, but the email address is not confirmed yet: the app stays closed until the link is opened. */
+export function VerifyEmailNotice({ email }: { email: string }) {
+  const qc = useQueryClient();
+  const me = useMe();
+  const resend = useMutation({ mutationFn: api.resendVerification });
+  const logout = useMutation({
+    mutationFn: api.logout,
+    onSuccess: () => {
+      qc.clear();
+      window.location.assign("/login");
+    },
+  });
+  return (
+    <AuthLayout
+      panelTitle="One step left."
+      panelText="We confirm every email address, so free credits go to real people and your results stay yours."
+      title="Check your inbox"
+      subtitle={
+        <>
+          We sent a link to <span className="font-semibold text-ink">{email}</span>. Open it to start using Proofrun and get your free credits.
+        </>
+      }
+      footer={
+        <button type="button" onClick={() => logout.mutate()} className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-ink underline-offset-4 hover:underline">
+          Use another account
+        </button>
+      }
+    >
+      <div className="flex flex-col gap-5">
+        <FormError key={resend.failureCount} error={resend.error} />
+        {resend.isSuccess ? (
+          <div role="status" className="flex items-start gap-2.5 rounded-xl border border-line bg-surface px-3.5 py-3 text-[13.5px] font-semibold text-ink">
+            <Check className="mt-0.5 size-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+            <span>Sent again. It can take a minute; look in the spam folder too.</span>
+          </div>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => me.refetch()}
+          disabled={me.isFetching}
+          className="inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-0 bg-ink px-5 text-[15px] font-semibold text-white hover:bg-[#2a2a28] disabled:cursor-not-allowed disabled:bg-track disabled:text-faint"
+        >
+          I opened the link
+        </button>
+        <button
+          type="button"
+          onClick={() => resend.mutate()}
+          disabled={resend.isPending}
+          className="inline-flex min-h-12 w-full cursor-pointer items-center justify-center rounded-xl border border-line-strong bg-surface px-5 text-[15px] font-semibold text-ink hover:border-ink disabled:cursor-not-allowed disabled:text-faint"
+        >
+          {resend.isPending ? "Sending ..." : "Send the email again"}
+        </button>
+      </div>
+    </AuthLayout>
+  );
+}
+
+/** /verify-email?token=... : the link from the email. Confirms the address, logs this browser in, opens the app. */
+export function VerifyEmailPage() {
+  const qc = useQueryClient();
+  const [params] = useSearchParams();
+  const token = params.get("token") ?? "";
+  const verify = useMutation({
+    mutationFn: () => api.verifyEmail(token),
+    onSuccess: () => {
+      qc.clear();
+      window.setTimeout(() => window.location.assign("/"), 1200);
+    },
+  });
+  const asked = useRef(false); // a link works once: never send it twice (React runs effects twice in development)
+  useEffect(() => {
+    if (token && !asked.current) {
+      asked.current = true;
+      verify.mutate();
+    }
+  }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
+  const failed = !token || verify.isError;
+  return (
+    <AuthLayout
+      panelTitle={"Paste a URL.\nGet a tested app."}
+      panelText="Proofrun explores your staging site, writes the test cases and runs them, with a screenshot and a clear reason for every result."
+      title={verify.isSuccess ? "Email confirmed" : failed ? "This link did not work" : "Confirming your email ..."}
+      subtitle={
+        verify.isSuccess
+          ? "Your account is ready. Opening Proofrun ..."
+          : failed
+            ? "Links work once and for 24 hours. Log in and we send you a new one."
+            : "One moment."
+      }
+      footer={
+        <Link to="/login" className="font-semibold text-ink underline-offset-4 hover:underline">
+          Go to log in
+        </Link>
+      }
+    >
+      {verify.isError ? <FormError error={verify.error} /> : null}
     </AuthLayout>
   );
 }

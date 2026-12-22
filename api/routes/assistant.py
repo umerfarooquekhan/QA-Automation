@@ -18,6 +18,7 @@ from api.assistant.agent import ThreadStore, run_turn
 from api.assistant.model import AssistantUnavailable, ChatModel, OpenAIChatModel
 from api.assistant.tools import ToolError, apply_proposal
 from api.deps import get_store
+from api.services import ratelimit
 from api.services.run_store import ApiStore
 from api.services.serialize import utc
 
@@ -115,6 +116,10 @@ def new_thread(request: Request, store: ApiStore = Depends(get_store)) -> Thread
 @router.post("/messages", response_model=Message)
 def send(body: SendBody, request: Request, store: ApiStore = Depends(get_store)) -> Message:
     model = _model(request)
+    # every message costs AI calls and no credits: a limit per workspace keeps one account from running up the bill
+    limit = request.app.state.settings.assistant_hourly_limit
+    if not ratelimit.take(store.db, f"assistant:{store.workspace_id}", limit, 3600):
+        raise HTTPException(status_code=429, detail="You have sent a lot of messages in the last hour. Try again a little later.")
     threads = _threads(store)
     thread = threads.get(body.thread_id) if body.thread_id else threads.latest()
     if body.thread_id and not thread:

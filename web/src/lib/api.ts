@@ -52,6 +52,7 @@ export interface Run {
   human: HumanStep | null;
   stop_requested: boolean;
   has_screenshot: boolean;
+  login_wall?: boolean; // the start page was a login page and no test account was given
 }
 
 export interface RunListItem {
@@ -130,13 +131,15 @@ export interface CaseList {
 export interface Overview {
   latest_run: Run | null;
   recent_runs: RunListItem[];
+  latest_execution?: Execution | null; // the newest test run of latest_run
 }
 
+/** Everyone gets worker_online; the rest describes the server and is only sent to its operator. */
 export interface Health {
-  mongo: boolean;
-  llm_key_configured: boolean;
-  secret_key_configured: boolean;
   worker_online: boolean;
+  mongo?: boolean;
+  llm_key_configured?: boolean;
+  secret_key_configured?: boolean;
 }
 
 export interface Estimate {
@@ -183,6 +186,7 @@ export interface ExecResult {
   final_screenshot: string | null;
   video: string | null;
   trace: string | null;
+  evidence_deleted?: boolean; // video, trace and screenshots were removed after the retention time
 }
 
 export type Outcome = "passed" | "failed" | "not_confirmed" | "not_run";
@@ -211,6 +215,7 @@ export interface ReportTest {
   final_screenshot: string | null;
   video: string | null;
   trace: string | null;
+  evidence_deleted?: boolean; // video, trace and screenshots were removed after the retention time
 }
 
 export interface ReportPageRow extends Record<Outcome, number> {
@@ -273,11 +278,25 @@ export interface Me {
   auth_required: boolean;
   user: User | null;
   credits: number | null; // null = no limit (accounts are off)
+  is_operator?: boolean; // runs this server: Settings shows the system status
+  email_verified?: boolean; // false: the app waits for the emailed link (no credits yet)
+}
+
+/** May this workspace explore this site? A site has to be confirmed once (a code placed on it). */
+export interface SiteCheck {
+  host: string;
+  required: boolean; // this server asks for confirmation at all
+  demo: boolean; // a public practice site: nothing to confirm
+  verified: boolean; // may be explored now
+  code: string | null;
+  file_url: string | null;
+  meta_tag: string | null;
 }
 
 export interface AuthConfig {
   auth_required: boolean;
   free_credits: number;
+  email_verification?: boolean; // the free credits come after the emailed link is opened
 }
 
 export interface CreditLine {
@@ -383,6 +402,10 @@ export const api = {
   login: (email: string, password: string) => request<Me>("POST", "/api/auth/login", { email, password }),
   signup: (email: string, password: string, name: string) => request<Me>("POST", "/api/auth/signup", { email, password, name }),
   logout: () => request<void>("POST", "/api/auth/logout"),
+  siteCheck: (url: string) => request<SiteCheck>("GET", `/api/sites/check${qs({ url })}`),
+  siteVerify: (url: string) => request<SiteCheck>("POST", "/api/sites/verify", { url }),
+  verifyEmail: (token: string) => request<Me>("POST", "/api/auth/verify", { token }),
+  resendVerification: () => request<{ sent: boolean }>("POST", "/api/auth/resend"),
   credits: () => request<CreditLine[]>("GET", "/api/auth/credits"),
   health: () => request<Health>("GET", "/api/health"),
   overview: (recent = 5) => request<Overview>("GET", `/api/overview${qs({ recent })}`),

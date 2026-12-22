@@ -11,7 +11,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 
+from core import netguard
+from core.netguard import same_site_family  # noqa: F401  (also imported from here by tests)
 from core.blockers import detect_blocker
 from executor.case_input import Values
 from executor.locate import live_locator
@@ -19,6 +22,7 @@ from executor.models import ExecCase, RecordedStep, StepLog
 from executor.prompts import AGENT_SYSTEM, AGENT_USER
 from executor.session import ExecSession
 from executor.state import PageState, capture_state
+from explorer.safety import never_click_reason
 
 MAX_ROUNDS = 8
 MAX_ERRORS = 3
@@ -81,7 +85,8 @@ def _shot(session: ExecSession, folder: Optional[Path], n: int) -> Optional[str]
 def run_agent(session: ExecSession, case: ExecCase, values: Values, llm: Any, *, model: Optional[str] = None,
               evidence_dir: Optional[Path] = None, should_stop: Callable[[], bool] = lambda: False,
               timings: Optional[dict[str, float]] = None,
-              on_blocker: Optional[Callable[[Any], bool]] = None) -> AgentOutcome:
+              on_blocker: Optional[Callable[[Any], bool]] = None,
+              never_click: Optional[list[str]] = None) -> AgentOutcome:
     """The AI plans the actions for the current page (several at once), Playwright performs them.
     One AI call per page instead of one per click."""
     out = AgentOutcome(ok=False)
@@ -99,6 +104,10 @@ def run_agent(session: ExecSession, case: ExecCase, values: Values, llm: Any, *,
         if blocker:
             out.blocked, out.reason = True, f"{blocker.kind} on {session.page.url}: a person has to complete it"
             return out
+        if out.steps and not same_site_family(session.page.url, values.base_url):
+            # A step led to ANOTHER website (an external link, a payment or social page). The agent looks at
+            # where the test ended, but it never types or clicks on a site that is not the tested one.
+            return _finish(out, session)
         state = capture_state(session.page)
         page_text = state.snapshot.to_prompt_text(max_chars=9000) if state.snapshot else ""
         for sec in values.secrets():
@@ -139,7 +148,10 @@ def run_agent(session: ExecSession, case: ExecCase, values: Values, llm: Any, *,
         t = time.monotonic()
         broke = False
         for item in planned:
-            step, problem = _to_step(item, state, values)
+            step, problem = _to_step(item, state, values, never_click or [])
+            if problem and problem.startswith(NEVER_CLICKS):
+                out.reason, out.final = problem, state        # a safety rule is not retried: the test stops here
+                return out
             if problem:
                 errors += 1
                 history.append(f"- REJECTED: {problem}")
@@ -204,7 +216,22 @@ def _planned(reply: dict) -> list[dict]:
     return []
 
 
-def _to_step(item: dict, state: PageState, values: Values) -> tuple[Optional[RecordedStep], Optional[str]]:
+NEVER_CLICKS = "the agent never clicks"
+def _own_page(url: str, base_url: str) -> bool:
+    """A page the test may open itself: http(s) and on the tested site (a sub-domain of it counts)."""
+    return urlsplit(url or "").scheme in ("http", "https") and same_site_family(url, base_url)
+
+
+def step_safety_problem(action: str, label: str, never_click: list[str]) -> Optional[str]:
+    """Why this step must not be performed (it starts with NEVER_CLICKS), or None. Typing is always allowed."""
+    if action not in ("click", "check", "uncheck", "select_option", "press"):
+        return None
+    why = never_click_reason(label, never_click)
+    return f"{NEVER_CLICKS} {label.strip() or 'this control'}: {why}" if why else None
+
+
+def _to_step(item: dict, state: PageState, values: Values,
+             never_click: Optional[list[str]] = None) -> tuple[Optional[RecordedStep], Optional[str]]:
     action = str(item.get("action", "")).strip().lower()
     if action not in TARGET_ACTIONS | {"press", "navigate"}:
         return None, f"unknown action {action!r}"
@@ -212,9 +239,13 @@ def _to_step(item: dict, state: PageState, values: Values) -> tuple[Optional[Rec
     el = next((e for e in state.elements if e.get("id") == el_id), None)
     if action in TARGET_ACTIONS and el is None:
         return None, f"{action} {el_id or '?'}: no element with that id on this page"
+    if el is not None:
+        unsafe = step_safety_problem(action, " ".join(filter(None, [el.get("name"), el.get("vlabel")])), never_click or [])
+        if unsafe:
+            return None, unsafe
     raw = item.get("value")
     value = values.mask(None if raw is None else str(raw))
-    if action == "navigate" and not (values.resolve(value) or "").startswith(values.base_url):
+    if action == "navigate" and not _own_page(values.resolve(value) or "", values.base_url):
         return None, f"navigate to another site: {value}"
     return RecordedStep(action=action, locator=(el or {}).get("locator"), element=_describe(el) if el else "",
                         value=value), None

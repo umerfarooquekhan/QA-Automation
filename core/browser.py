@@ -20,6 +20,8 @@ from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from core import netguard
+
 
 # HTTP/3 (QUIC) runs over UDP, which many office / ISP networks drop or break (net::ERR_QUIC_PROTOCOL_ERROR).
 # Chrome normally falls back by itself; an automated Chromium can fail instead. HTTP/1.1 and HTTP/2 work everywhere.
@@ -27,6 +29,12 @@ LAUNCH_ARGS = ["--disable-quic"]
 # network hiccups worth one more try (not "site does not exist" or "connection refused")
 _TRANSIENT_NET = ("ERR_QUIC_PROTOCOL_ERROR", "ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED", "ERR_NETWORK_CHANGED",
                   "ERR_HTTP2_PROTOCOL_ERROR", "ERR_EMPTY_RESPONSE", "ERR_TIMED_OUT")
+
+
+def launch_chromium(pw: Playwright, *, headless: bool = True, slow_mo: int = 0) -> Browser:
+    """The ONLY way the agent starts a browser. While the network guard is on (core/netguard.py) the browser
+    runs behind its filtering proxy and can not reach localhost or internal addresses."""
+    return pw.chromium.launch(headless=headless, slow_mo=slow_mo, args=LAUNCH_ARGS, **netguard.launch_options())
 
 
 class BrowserSession:
@@ -50,7 +58,7 @@ class BrowserSession:
     # -- lifecycle ---------------------------------------------------------
     def start(self) -> "BrowserSession":
         self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch(headless=self.headless, slow_mo=self.slow_mo_ms, args=LAUNCH_ARGS)
+        self._browser = launch_chromium(self._pw, headless=self.headless, slow_mo=self.slow_mo_ms)
         self._context = self._browser.new_context(
             viewport={"width": self.viewport[0], "height": self.viewport[1]},
             storage_state=self.storage_state,

@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Download, Info, ListChecks, Play, Plus, Sear
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { useHeader } from "@/app/header-context";
+import { LoginWallNote } from "@/components/LoginWallNote";
 import { RunTestsDialog } from "@/components/RunTestsDialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -202,23 +203,39 @@ export function ReviewPage() {
     if ((sp.get("q") ?? "") !== q) setParam("q", q);
   }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const run = useQuery({ queryKey: ["run", runId], queryFn: () => api.run(runId) });
+  // while the agent still explores, ask again: "Run all" unlocks by itself and new tests show up (no reload needed)
+  const run = useQuery({ queryKey: ["run", runId], queryFn: () => api.run(runId),
+    refetchInterval: (query) => (isActive(query.state.data?.status) ? 5_000 : false) });
+  const stillExploring = isActive(run.data?.status);
   const pages = useQuery({ queryKey: ["pages", runId], queryFn: () => api.pages(runId) });
   const list = useQuery({
     queryKey: ["cases", runId, show, type, page, q, offset],
     queryFn: () => api.cases(runId, { tab: show, type, page, q, offset, limit: PAGE_SIZE }),
     placeholderData: keepPreviousData,
+    refetchInterval: stillExploring ? 10_000 : false,
   });
   const items = useMemo(() => list.data?.items ?? [], [list.data]);
   const groups = useMemo(() => groupByPage(items), [items]);
   const counts = list.data?.tab_counts;
 
+  // A test opened by its link (?case=..., e.g. "Edit the test" in a report) stays selected even when it is not
+  // among the rows shown now (another page of a long plan, a filter): before, the FIRST test was opened instead.
+  const linked = sp.get("case");
   useEffect(() => {
-    if (items.length && (!selected || !items.some((c) => c.uid === selected))) setSelected(items[0].uid);
-    if (!items.length && list.data) setSelected(null);
+    if (selected && (items.some((c) => c.uid === selected) || selected === linked)) return;
+    if (items.length) setSelected(items[0].uid);
+    else if (list.data) setSelected(null);
   }, [items]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the selected test is part of the address: a reload, a shared link and the assistant all mean the same test
+  useEffect(() => {
+    if (selected && selected !== sp.get("case")) {
+      const next = new URLSearchParams(sp);
+      next.set("case", selected);
+      setSp(next, { replace: true });
+    }
+  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useHeader([{ label: "Test cases", to: "/cases" }, { label: "Test plan" }], <Pill>Run {shortId(runId)}</Pill>);
+  useHeader([{ label: "Test cases", to: "/cases" }, { label: "Test plan" }], <Pill>Run {shortId(runId)}</Pill>, [runId], run.data?.host);
 
   const tick = (uids: string[], included: boolean) => plan.mutate({ uids, included });
   const groupState = (g: Group): boolean | "indeterminate" => {
@@ -227,7 +244,9 @@ export function ReviewPage() {
   };
   const donePages = (pages.data ?? []).filter((p) => p.page_key && p.status === "done");
   const r = run.data;
-  const nPlan = counts?.plan ?? r?.counters.in_plan ?? 0;
+  // "Run all" runs the WHOLE plan, so it shows the whole plan's size. counts.plan follows the search and the
+  // filters: with a search for "Home" the button said "Run all (2)" and then ran all 7 tests.
+  const nPlan = r?.counters.in_plan ?? counts?.plan ?? 0;
   const exploring = Boolean(r && isActive(r.status));
 
   const runAll = (
@@ -267,6 +286,7 @@ export function ReviewPage() {
           </p>
         </Card>
       )}
+      {r?.login_wall ? <LoginWallNote /> : null}
       {run.isError ? <ErrorState error={run.error} onRetry={() => run.refetch()} /> : null}
 
       <div className="flex flex-wrap items-start gap-4">

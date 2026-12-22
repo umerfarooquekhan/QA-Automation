@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ChevronDown, Globe, Lock, Plus, ShieldCheck, SlidersHorizontal, TriangleAlert, UserRound, X } from "lucide-react";
-import { useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowRight, Check, ChevronDown, Copy, Globe, Lock, Plus, ShieldCheck, SlidersHorizontal, TriangleAlert, UserRound, X } from "lucide-react";
+import { useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useHeader } from "@/app/header-context";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { Card } from "@/components/ui/card";
 import { Field, Input, Textarea } from "@/components/ui/field";
 import { ErrorState } from "@/components/ui/states";
 import { SwitchRow } from "@/components/ui/switch";
-import { api, ApiError, type Environment, type RunCreate } from "@/lib/api";
+import { api, ApiError, type Environment, type RunCreate, type SiteCheck } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useMe } from "@/lib/auth";
 import { useDebounced } from "@/lib/hooks";
@@ -22,6 +22,55 @@ const ENVIRONMENTS: { value: Environment | "production"; label: string }[] = [
   { value: "development", label: "Development" },
   { value: "production", label: "Production" },
 ];
+
+function CopyLine({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void navigator.clipboard?.writeText(value).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    });
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-[13px] text-muted">{label}</span>
+      <div className="flex items-stretch gap-2">
+        <code className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-line bg-surface-muted px-3 py-2.5 font-mono text-[12.5px] break-all text-ink">{value}</code>
+        <Button type="button" onClick={copy} aria-label={`Copy: ${label}`} className="shrink-0">
+          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          {copied ? "Copied" : "Copy"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** The agent logs in, fills forms and clicks buttons: a site is confirmed as the user's own once, before the first run. */
+function OwnershipCard({ site, onVerify, verifying, error }: { site: SiteCheck; onVerify: () => void; verifying: boolean; error: unknown }) {
+  return (
+    <Card padding="none" className="flex flex-col gap-4 border-banner-line p-6" role="group" aria-label="Confirm this site is yours">
+      <div className="flex items-start gap-3">
+        <ShieldCheck className="mt-0.5 size-5 shrink-0 text-banner-icon" aria-hidden="true" />
+        <div className="flex flex-col gap-1">
+          <h2 className="m-0 text-base font-[650] text-ink">Confirm that {site.host} is your site</h2>
+          <p className="m-0 text-[13px] leading-relaxed text-muted">
+            Proofrun signs in, fills forms and clicks buttons, so it only runs on sites you control. Do one of these once, then click Check. You can remove it afterwards.
+          </p>
+        </div>
+      </div>
+      <CopyLine label="Option 1: put a text file at this address, with the code below as its content" value={site.file_url ?? ""} />
+      <CopyLine label="The code" value={site.code ?? ""} />
+      <CopyLine label="Option 2: or add this tag inside <head> of the start page" value={site.meta_tag ?? ""} />
+      {error ? <ErrorState error={error} /> : null}
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="button" variant="primary" onClick={onVerify} loading={verifying}>
+          Check
+        </Button>
+        <span className="text-[13px] text-muted">Just trying Proofrun? Public practice sites such as saucedemo.com need no confirmation.</span>
+      </div>
+    </Card>
+  );
+}
 
 function EnvironmentPicker({ value, onChange, error }: { value: Environment; onChange: (v: Environment) => void; error?: string }) {
   return (
@@ -225,6 +274,17 @@ export function NewRunPage() {
     enabled: debouncedPages >= 1 && debouncedPages <= 500,
   });
 
+  // may this workspace explore this site? (asked once the address looks complete)
+  const siteUrl = useDebounced(url.trim(), 500);
+  const siteKnown = /^https?:\/\/[^\s/]+\.[^\s/]+/i.test(siteUrl) || /^https?:\/\/(localhost|\[)/i.test(siteUrl);
+  const site = useQuery({ queryKey: ["site-check", siteUrl], queryFn: () => api.siteCheck(siteUrl), enabled: siteKnown, retry: false });
+  const verifySite = useMutation({
+    mutationFn: () => api.siteVerify(siteUrl),
+    onSuccess: (data) => qc.setQueryData(["site-check", siteUrl], data),
+  });
+  useEffect(() => verifySite.reset(), [siteUrl]); // eslint-disable-line react-hooks/exhaustive-deps -- an old "not found" is about another site
+  const needsOwnership = Boolean(siteKnown && site.data && !site.data.verified && siteUrl === url.trim());
+
   const create = useMutation({
     mutationFn: (body: RunCreate) => api.createRun(body),
     onSuccess: (run) => {
@@ -256,6 +316,7 @@ export function NewRunPage() {
   const estimate = est.data;
   const pagesText = Number.isNaN(maxPages) ? "?" : String(maxPages);
   const credits = me.data?.credits;
+  const notEnough = credits != null && !Number.isNaN(maxPages) && maxPages > credits;
   const timeText = estimate?.estimate_seconds ? `about ${minutesText(estimate.estimate_seconds)}` : "10-60 s per page";
   const estimateTitle = estimate?.estimate_seconds
     ? `Based on your last ${estimate.based_on_runs} ${estimate.based_on_runs === 1 ? "run" : "runs"}. You can stop at any time.`
@@ -279,8 +340,7 @@ export function NewRunPage() {
             <div className="flex items-start gap-2.5 text-[13px] text-banner-fg">
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-banner-icon" aria-hidden="true" />
               <span>
-                <span className="font-[650]">The worker is not running.</span> A new run waits in the queue until you start it with{" "}
-                <code className="font-mono">python -m api.worker</code>.
+                <span className="font-[650]">Runs are waiting in the queue right now.</span> You can start one: it begins as soon as a browser is free.
               </span>
             </div>
           </Card>
@@ -318,7 +378,7 @@ export function NewRunPage() {
                       className="min-w-0 flex-1 border-0 bg-transparent text-base text-ink outline-none placeholder:text-faint"
                     />
                   </div>
-                  <Button type="submit" variant="primary" loading={create.isPending} disabled={!confirmed || !url.trim()} className="min-h-[52px] flex-[0_1_auto] px-[22px] text-[15px]">
+                  <Button type="submit" variant="primary" loading={create.isPending} disabled={!confirmed || !url.trim() || needsOwnership || notEnough} className="min-h-[52px] flex-[0_1_auto] px-[22px] text-[15px]">
                     Start exploring
                     <ArrowRight aria-hidden="true" />
                   </Button>
@@ -349,6 +409,16 @@ export function NewRunPage() {
                 {fields.staging_confirmed ? <div id="confirm-err" role="alert" className="mt-2 text-xs font-semibold text-danger-fg">{fields.staging_confirmed}</div> : null}
               </div>
             </Card>
+
+            {needsOwnership && site.data ? (
+              <OwnershipCard site={site.data} onVerify={() => verifySite.mutate()} verifying={verifySite.isPending} error={verifySite.error} />
+            ) : null}
+            {siteKnown && site.data?.verified && site.data.required && siteUrl === url.trim() ? (
+              <div className="flex items-center gap-2 text-[13px] text-ok-fg" role="status">
+                <Check className="size-4" aria-hidden="true" />
+                {site.data.demo ? `${site.data.host} is a public practice site: no confirmation needed.` : `${site.data.host} is confirmed as your site.`}
+              </div>
+            ) : null}
 
             {create.isError && !Object.keys(fields).length ? <ErrorState error={create.error} /> : null}
 
@@ -424,8 +494,13 @@ export function NewRunPage() {
                 <div className="flex justify-between gap-3"><dt className="text-muted">Pages</dt><dd className="m-0 font-[650]">up to {pagesText}</dd></div>
                 <div className="flex justify-between gap-3">
                   <dt className="text-muted">Credits</dt>
-                  <dd className="m-0 font-[650]">up to {pagesText}{credits != null ? ` of ${credits}` : ""}</dd>
+                  <dd className={cn("m-0 font-[650]", notEnough && "text-danger-fg")}>up to {pagesText}{credits != null ? ` of your ${credits}` : ""}</dd>
                 </div>
+                {notEnough ? (
+                  <p className="m-0 text-[13px] font-semibold text-danger-fg" role="alert">
+                    You have {credits} credits: lower "Pages" in the settings below to {credits} or less.
+                  </p>
+                ) : null}
                 <div className="flex justify-between gap-3" title={estimateTitle}>
                   <dt className="text-muted">Time</dt>
                   <dd className="m-0 font-[650]" aria-live="polite">{timeText}</dd>

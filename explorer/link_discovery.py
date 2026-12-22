@@ -9,10 +9,11 @@ Menu items WITHOUT an href (JS-only navigation) are not followed yet - known lim
 """
 from __future__ import annotations
 
+from typing import Sequence
 from urllib.parse import urlsplit
 
 from explorer.fingerprint import route_template, strip_session
-from explorer.safety import is_destructive_link, is_destructive_url
+from explorer.safety import is_destructive_link, is_destructive_url, never_click_reason
 
 _SKIP_EXT = {
     ".pdf", ".zip", ".rar", ".7z", ".tar", ".gz", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
@@ -31,8 +32,9 @@ def _host(netloc: str) -> str:
     return h[4:] if h.startswith("www.") else h
 
 
-def discover_links(data: dict, base_url: str) -> list[dict]:
-    """data: PageSnapshot.data. Returns [{"url", "name", "region"}], de-duplicated, best first."""
+def discover_links(data: dict, base_url: str, never_click: Sequence[str] = ()) -> list[dict]:
+    """data: PageSnapshot.data. Returns [{"url", "name", "region"}], de-duplicated, best first.
+    never_click: the user's own words for this site; a link with such a label is not followed either."""
     base = urlsplit(base_url)
     base_route = route_template(base_url)
     seen: set[str] = set()
@@ -47,7 +49,10 @@ def discover_links(data: dict, base_url: str) -> list[dict]:
             continue
         if any(p.path.lower().endswith(ext) for ext in _SKIP_EXT):
             continue
-        if is_destructive_link(e.get("name")) or is_destructive_url(p.path):
+        label = " ".join(filter(None, [e.get("name"), e.get("vlabel")]))      # vlabel: what an icon-only link shows
+        if is_destructive_link(label) or is_destructive_url(p.path, p.query):
+            continue
+        if never_click and never_click_reason(label, list(never_click)):
             continue
         frag = p.fragment if p.fragment.startswith(("/", "!/")) else ""   # keep SPA hash routes only
         url = p._replace(fragment=frag).geturl()
